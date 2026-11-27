@@ -316,12 +316,13 @@ VERBOSE enables logging.  Return list of error strings."
   (let* ((emacs-bin (expand-file-name invocation-name invocation-directory))
          (buf (generate-new-buffer " *elpaish-check-ert*"))
          (work-dir (file-name-as-directory (make-temp-file "elpaish-check-ert-" t)))
+         (load-dirs nil)
          (load-args nil)
          (errs nil))
-    (dolist (dir extra-load-path)
+    (dolist (dir (delete-dups (append extra-load-path
+                                    (seq-map #'file-name-directory test-files))))
       (when (and (stringp dir) (file-directory-p dir))
-        (push "-L" load-args)
-        (push (expand-file-name dir) load-args)
+        (push (expand-file-name dir) load-dirs)
         (let ((auto-file (car (directory-files dir t "-autoloads\\.el\\'"))))
           (when (and auto-file (file-exists-p auto-file))
             (push "-l" load-args)
@@ -338,7 +339,8 @@ VERBOSE enables logging.  Return list of error strings."
     (unwind-protect
                 (let* ((selector (format "\\`%s" (regexp-quote pkg-name)))
                (args (append (list "-Q" "--batch" "--eval"
-                                   (format "(setq user-emacs-directory %S)" work-dir)
+                                   (format "(setq user-emacs-directory %S load-prefer-newer t load-path (append '%S load-path))"
+                                           work-dir (nreverse load-dirs))
                                    "-l" "cl-lib")
                              load-args
                              (list "--eval"
@@ -577,4 +579,3 @@ headers, and executes ERT test suites, exiting with 0 on success and 1 on error.
 ;; package-lint-main-file: "elpaish.el"
 ;; End:
 ;;; elpaish-check.el ends here
-
