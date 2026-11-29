@@ -219,33 +219,37 @@ REGISTRY-RECIPES synchronizes sibling recipes into the worker registry."
              (map-delete elpaish--preflight-diagnostics pkg-name))
            (when (boundp 'elpaish--last-build-error)
              (setq elpaish--last-build-error nil))
-           (condition-case err
-               (let ((artifact (elpaish-build-package rec effective-stream output-dir)))
-                 (if (and artifact (file-exists-p artifact))
-                     (list :status :ok
-                           :pkg (intern pkg-name)
-                           :artifact artifact
-                           :diagnostics (and (boundp 'elpaish--preflight-diagnostics)
-                                             (map-elt elpaish--preflight-diagnostics pkg-name)))
-                   (let* ((diag (and (boundp 'elpaish--preflight-diagnostics)
-                                     (map-elt elpaish--preflight-diagnostics pkg-name)))
-                          (last-err (or (and (boundp 'elpaish--last-build-error) elpaish--last-build-error)
-                                        "Build produced no artifact"))
-                          (stage (cond
-                                  ((and diag (listp diag)) :preflight)
-                                  ((and (boundp 'elpaish--last-build-error) elpaish--last-build-error) :build)
-                                  (t :preflight))))
-                     (list :status :failed
-                           :pkg (intern pkg-name)
-                           :stage stage
-                           :error last-err
-                           :log (format "Build failed for %s: %s" pkg-name last-err)))))
-             (error
-              (list :status :failed
-                    :pkg (intern pkg-name)
-                    :stage :build
-                    :error (error-message-string err)
-                    :log (format "Exception during build of %s: %s" pkg-name (error-message-string err))))))))))
+           (let ((worker-sprite (and (fboundp 'sprite-instance-name)
+                                     (sprite-instance-name))))
+             (append
+              (condition-case err
+                  (let ((artifact (elpaish-build-package rec effective-stream output-dir)))
+                    (if (and artifact (file-exists-p artifact))
+                        (list :status :ok
+                              :pkg (intern pkg-name)
+                              :artifact artifact
+                              :diagnostics (and (boundp 'elpaish--preflight-diagnostics)
+                                                (map-elt elpaish--preflight-diagnostics pkg-name)))
+                      (let* ((diag (and (boundp 'elpaish--preflight-diagnostics)
+                                        (map-elt elpaish--preflight-diagnostics pkg-name)))
+                             (last-err (or (and (boundp 'elpaish--last-build-error) elpaish--last-build-error)
+                                           "Build produced no artifact"))
+                             (stage (cond
+                                     ((and diag (listp diag)) :preflight)
+                                     ((and (boundp 'elpaish--last-build-error) elpaish--last-build-error) :build)
+                                     (t :preflight))))
+                        (list :status :failed
+                              :pkg (intern pkg-name)
+                              :stage stage
+                              :error last-err
+                              :log (format "Build failed for %s: %s" pkg-name last-err)))))
+                (error
+                 (list :status :failed
+                       :pkg (intern pkg-name)
+                       :stage :build
+                       :error (error-message-string err)
+                       :log (format "Exception during build of %s: %s" pkg-name (error-message-string err)))))
+              (when worker-sprite (list :sprite worker-sprite)))))))))
 
 ;;;###autoload
 (cl-defun elpaish-async-build-package-in-sprite (recipe &key stream staging-dir timeout sprite)
