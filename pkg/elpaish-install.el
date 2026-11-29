@@ -928,10 +928,17 @@ if an update is available.  If REFRESH is non-nil, refresh archive contents."
                     (_ "Bootstrap")))
         (timing-suffix
          (if (and stats (plist-get stats :wall-time))
-             (format " [wall: %s, actual: %s, wait: %s]"
+             (format " [wall: %s, actual: %s, wait: %s]%s"
                      (elpaish-install--format-duration (plist-get stats :wall-time))
                      (elpaish-install--format-duration (plist-get stats :actual-time))
-                     (elpaish-install--format-duration (plist-get stats :wait-time)))
+                     (elpaish-install--format-duration (plist-get stats :wait-time))
+                     (if (and (plist-member stats :main-time)
+                              (plist-member stats :sprite-time))
+                         (format " [active: %s, main: %s, sprites: %s]"
+                                 (elpaish-install--format-duration (plist-get stats :active-wall-time))
+                                 (elpaish-install--format-duration (plist-get stats :main-time))
+                                 (elpaish-install--format-duration (plist-get stats :sprite-time)))
+                       ""))
            "")))
     (seq-do
      (lambda (res)
@@ -969,8 +976,12 @@ if an update is available.  If REFRESH is non-nil, refresh archive contents."
                                  timing-suffix)
               :action action :status :all-up-to-date :count up-to-date
               :wall-time (plist-get stats :wall-time)
+              :active-wall-time (plist-get stats :active-wall-time)
               :actual-time (plist-get stats :actual-time)
-              :wait-time (plist-get stats :wait-time)))
+              :wait-time (plist-get stats :wait-time)
+              :main-time (plist-get stats :main-time)
+              :sprite-time (plist-get stats :sprite-time)
+              :sprite-times (plist-get stats :sprite-times)))
        (t
         (let ((msg (format "[elpaish] %s complete: %s.%s"
                            op-label
@@ -981,14 +992,22 @@ if an update is available.  If REFRESH is non-nil, refresh archive contents."
                     :action action :installed installed :upgraded upgraded
                     :failed failed :up-to-date up-to-date
                     :wall-time (plist-get stats :wall-time)
+                    :active-wall-time (plist-get stats :active-wall-time)
                     :actual-time (plist-get stats :actual-time)
-                    :wait-time (plist-get stats :wait-time))
+                    :wait-time (plist-get stats :wait-time)
+                    :main-time (plist-get stats :main-time)
+                    :sprite-time (plist-get stats :sprite-time)
+                    :sprite-times (plist-get stats :sprite-times))
             (logx 'info :msg msg
                   :action action :installed installed :upgraded upgraded
                   :failed failed :up-to-date up-to-date
                   :wall-time (plist-get stats :wall-time)
+                  :active-wall-time (plist-get stats :active-wall-time)
                   :actual-time (plist-get stats :actual-time)
-                  :wait-time (plist-get stats :wait-time)))))))))
+                  :wait-time (plist-get stats :wait-time)
+                  :main-time (plist-get stats :main-time)
+                  :sprite-time (plist-get stats :sprite-time)
+                  :sprite-times (plist-get stats :sprite-times)))))))))
 
 (defun elpaish-install--remote-eval-form (pkg action parent-user-dir parent-archives refresh)
   "Generate Lisp form for remote sprite execution of PKG with ACTION.
@@ -1905,6 +1924,17 @@ and options plist.  CLEANUP-STATE is the stale package cleanup status."
              (wait-time (or (plist-get stats :wait-time)
                             (plist-get ctx :wait-time)
                             0.0))
+             (active-wall-time (or (plist-get stats :active-wall-time)
+                                   (plist-get ctx :active-wall-time)
+                                   (max 0.0 (- wall-time wait-time))))
+             (main-time (or (plist-get stats :main-time)
+                            (plist-get ctx :main-time)
+                            actual-time))
+             (sprite-time (or (plist-get stats :sprite-time)
+                              (plist-get ctx :sprite-time)
+                              0.0))
+             (sprite-times (or (plist-get stats :sprite-times)
+                               (plist-get ctx :sprite-times)))
              (cur-delay (or (plist-get stats :delay)
                             (plist-get ctx :delay)
                             elpaish-install-yield-delay
@@ -1929,6 +1959,20 @@ and options plist.  CLEANUP-STATE is the stale package cleanup status."
                         (elpaish-install--format-duration wall-time)
                         (elpaish-install--format-duration actual-time)
                         (elpaish-install--format-duration wait-time)))
+        (insert (propertize "Threads:  " 'face 'bold)
+                (format "%s active | main: %s | sprites: %s%s\n"
+                        (elpaish-install--format-duration active-wall-time)
+                        (elpaish-install--format-duration main-time)
+                        (elpaish-install--format-duration sprite-time)
+                        (if sprite-times
+                            (format " (%s)"
+                                    (mapconcat (lambda (entry)
+                                                 (format "%s: %s"
+                                                         (car entry)
+                                                         (elpaish-install--format-duration (cdr entry))))
+                                               sprite-times
+                                               ", "))
+                          "")))
         (insert (propertize "Packages: " 'face 'bold)
                 (format "%d total (%d current, %d work item%s: %d done, %d pending)\n"
                         total-count utd-count work-total (if (= work-total 1) "" "s")
@@ -1984,6 +2028,8 @@ and options plist.  CLEANUP-STATE is the stale package cleanup status."
                   (prev-ver (plist-get meta :prev-version))
                   (to-ver (or (plist-get meta :to) (plist-get meta :target-version)))
                   (pkg-dur (plist-get meta :duration))
+                  (sprite-target (plist-get meta :sprite-target))
+                  (sprite-dur (plist-get meta :sprite-time))
                   (src (elpaish-install--package-source pkg))
                   (line-beg (point)))
              (insert (format "%s %s: " (elpaish-install--icon-string marker) pkg))
@@ -1997,6 +2043,12 @@ and options plist.  CLEANUP-STATE is the stale package cleanup status."
              (let ((has-paren nil))
                (when pkg-dur
                  (insert (format " (time: %s" (elpaish-install--format-duration pkg-dur)))
+                 (setq has-paren t))
+               (when sprite-target
+                 (if has-paren (insert ", ") (insert " ("))
+                 (insert (format "sprite: %s %s"
+                                 sprite-target
+                                 (elpaish-install--format-duration (or sprite-dur 0.0))))
                  (setq has-paren t))
                (unless up-to-date-p
                  (when prev-ver
@@ -2096,9 +2148,35 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
          (targets-initialized nil)
          (start-time (float-time))
          (end-time nil)
-         (actual-time 0.0)
-         (work-start nil)
+         (main-time 0.0)
+         (main-work-start nil)
+         (active-wall-time 0.0)
+         (active-span-start nil)
+         (sprite-times (make-hash-table :test #'equal))
          (confirm-wait-time 0.0)
+         (begin-main-work
+          (lambda (&optional ts)
+            (let ((now (or ts (float-time))))
+              (unless main-work-start
+                (setq main-work-start now))
+              (unless active-span-start
+                (setq active-span-start now))
+              now)))
+         (end-main-work
+          (lambda (&optional ts)
+            (let ((now (or ts (float-time))))
+              (when main-work-start
+                (setq main-time (+ main-time (max 0.0 (- now main-work-start))))
+                (setq main-work-start nil))
+              (when (and active-span-start (zerop (map-length active-builds)))
+                (setq active-wall-time (+ active-wall-time (max 0.0 (- now active-span-start))))
+                (setq active-span-start nil))
+              now)))
+         (record-sprite-time
+          (lambda (target elapsed)
+            (let ((key (or target "sprite")))
+              (setf (map-elt sprite-times key)
+                    (+ (or (map-elt sprite-times key) 0.0) (max 0.0 elapsed))))))
          (captured-archives (copy-alist package-archives))
          (captured-priorities (and (boundp 'package-archive-priorities)
                                    (copy-alist package-archive-priorities)))
@@ -2120,22 +2198,48 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
           (lambda ()
             (let* ((now (or end-time (float-time)))
                    (wall (max 0.0 (- now start-time)))
-                   (live-actual (+ actual-time (if work-start (- now work-start) 0.0)))
-                   (wait (max confirm-wait-time (- wall live-actual)))
+                   (live-main (+ main-time
+                                 (if main-work-start (max 0.0 (- now main-work-start)) 0.0)))
+                   (live-sprite-alist
+                    (let ((tbl (copy-hash-table sprite-times)))
+                      (map-do (lambda (_pkg info)
+                                (let* ((key (or (plist-get info :target) "sprite"))
+                                       (t0 (plist-get info :start-time))
+                                       (dt (if t0 (max 0.0 (- now t0)) 0.0)))
+                                  (setf (map-elt tbl key) (+ (or (map-elt tbl key) 0.0) dt))))
+                              active-builds)
+                      (thread-last (map-keys tbl)
+                        (seq-sort #'string<)
+                        (seq-map (lambda (k) (cons k (map-elt tbl k)))))))
+                   (live-sprite-total (seq-reduce (lambda (acc entry) (+ acc (cdr entry)))
+                                                  live-sprite-alist 0.0))
+                   (live-actual (+ live-main live-sprite-total))
+                   (live-active-wall (+ active-wall-time
+                                        (if active-span-start (max 0.0 (- now active-span-start)) 0.0)))
+                   (wait (max confirm-wait-time (- wall live-active-wall)))
+                   (active-wall (max 0.0 (- wall wait)))
                    (active-count (map-length active-builds)))
               (when (buffer-live-p buffer)
                 (with-current-buffer buffer
                   (setf (plist-get elpaish-install--progress-context :wall-time) wall)
+                  (setf (plist-get elpaish-install--progress-context :active-wall-time) active-wall)
                   (setf (plist-get elpaish-install--progress-context :actual-time) live-actual)
                   (setf (plist-get elpaish-install--progress-context :wait-time) wait)
+                  (setf (plist-get elpaish-install--progress-context :main-time) live-main)
+                  (setf (plist-get elpaish-install--progress-context :sprite-time) live-sprite-total)
+                  (setf (plist-get elpaish-install--progress-context :sprite-times) live-sprite-alist)
                   (setf (plist-get elpaish-install--progress-context :delay) cur-delay)
                   (setf (plist-get elpaish-install--progress-context :confirm) cur-confirm)
                   (setf (plist-get elpaish-install--progress-context :paused) cur-paused)
                   (setf (plist-get elpaish-install--progress-context :cleanup) cur-cleanup)
                   (setf (plist-get elpaish-install--progress-context :workers) cur-workers)))
               (list :wall-time wall
+                    :active-wall-time active-wall
                     :actual-time live-actual
                     :wait-time wait
+                    :main-time live-main
+                    :sprite-time live-sprite-total
+                    :sprite-times live-sprite-alist
                     :delay cur-delay
                     :confirm cur-confirm
                     :paused cur-paused
@@ -2191,8 +2295,9 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                         :callback callback :action act :stream stream
                         :confirm cur-confirm :paused cur-paused :cleanup cur-cleanup
                         :workers cur-workers :initial-archives initial-archives
-                        :start-time start-time :wall-time 0.0
-                        :actual-time 0.0 :wait-time 0.0 :running t))
+                        :start-time start-time :wall-time 0.0 :active-wall-time 0.0
+                        :actual-time 0.0 :wait-time 0.0 :main-time 0.0
+                        :sprite-time 0.0 :sprite-times nil :running t))
       (add-hook 'kill-buffer-query-functions #'elpaish-install--progress-query-kill nil t))
     (funcall render)
     (display-buffer buffer)
@@ -2208,57 +2313,55 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                      (setq global-state "Working")
                      (setq refresh-state (if refresh "[...]" "[-]"))
                      (funcall render)
-                     (let ((t0 (float-time)))
-                       (setq work-start t0)
-                       (unless (or (eq act 'repo-install)
-                                   (bound-and-true-p package-archive-contents))
-                         (package-initialize))
-                       (when refresh
-                         (let ((advice
-                                (lambda (original archive file &rest args)
-                                  (when (equal file "archive-contents")
-                                    (with-current-buffer buffer
-                                      (setf (plist-get elpaish-install--progress-context
-                                                       :active-archive) (car archive)))
-                                    (funcall render))
-                                  (unwind-protect
-                                      (apply original archive file args)
-                                    (with-current-buffer buffer
-                                      (setf (plist-get elpaish-install--progress-context
-                                                       :active-archive) nil))
-                                    (funcall render)))))
-                           (advice-add 'package--download-one-archive :around advice)
-                           (unwind-protect (let ((inhibit-quit t) (quit-flag nil))
-                                             (package-refresh-contents))
-                             (advice-remove 'package--download-one-archive advice))))
-                       ;; First iterate over packages, strike through up-to-date ones,
-                       ;; and move everything needing upgrade to the end of the list.
-                       (seq-do
-                        (lambda (entry)
-                          (let* ((pkg (car entry))
-                                 (ver (elpaish-install--installed-version pkg))
-                                 (ts (elpaish-install--package-previous-timestamps pkg ver))
-                                 (arch-ver (elpaish-install--archive-version pkg))
-                                 (utd (elpaish-install--package-up-to-date-p pkg act))
-                                 (meta (append (list :up-to-date (and utd t)
-                                                     :work-item (not utd)
-                                                     :target-version arch-ver)
-                                               ts)))
-                            (setf (nth 2 entry) ver)
-                            (setf (nth 4 entry) meta)
-                            (when utd
-                              (let ((st (if (eq act 'install) :already-installed :up-to-date)))
-                                (setf (nth 1 entry) "[x]")
-                                (setf (nth 3 entry) "current")
-                                (push (append (list :status st :pkg pkg) ts) results)))))
-                        entries)
-                       (setq entries (elpaish-install--reorder-entries entries))
-                       (setq remaining
-                             (thread-last entries
-                               (seq-filter (lambda (e) (plist-get (nth 4 e) :work-item)))
-                               (seq-map #'car)))
-                       (setq actual-time (+ actual-time (- (float-time) t0)))
-                       (setq work-start nil))
+                     (funcall begin-main-work)
+                     (unless (or (eq act 'repo-install)
+                                 (bound-and-true-p package-archive-contents))
+                       (package-initialize))
+                     (when refresh
+                       (let ((advice
+                              (lambda (original archive file &rest args)
+                                (when (equal file "archive-contents")
+                                  (with-current-buffer buffer
+                                    (setf (plist-get elpaish-install--progress-context
+                                                     :active-archive) (car archive)))
+                                  (funcall render))
+                                (unwind-protect
+                                    (apply original archive file args)
+                                  (with-current-buffer buffer
+                                    (setf (plist-get elpaish-install--progress-context
+                                                     :active-archive) nil))
+                                  (funcall render)))))
+                         (advice-add 'package--download-one-archive :around advice)
+                         (unwind-protect (let ((inhibit-quit t) (quit-flag nil))
+                                           (package-refresh-contents))
+                           (advice-remove 'package--download-one-archive advice))))
+                     ;; First iterate over packages, strike through up-to-date ones,
+                     ;; and move everything needing upgrade to the end of the list.
+                     (seq-do
+                      (lambda (entry)
+                        (let* ((pkg (car entry))
+                               (ver (elpaish-install--installed-version pkg))
+                               (ts (elpaish-install--package-previous-timestamps pkg ver))
+                               (arch-ver (elpaish-install--archive-version pkg))
+                               (utd (elpaish-install--package-up-to-date-p pkg act))
+                               (meta (append (list :up-to-date (and utd t)
+                                                   :work-item (not utd)
+                                                   :target-version arch-ver)
+                                             ts)))
+                          (setf (nth 2 entry) ver)
+                          (setf (nth 4 entry) meta)
+                          (when utd
+                            (let ((st (if (eq act 'install) :already-installed :up-to-date)))
+                              (setf (nth 1 entry) "[x]")
+                              (setf (nth 3 entry) "current")
+                              (push (append (list :status st :pkg pkg) ts) results)))))
+                      entries)
+                     (setq entries (elpaish-install--reorder-entries entries))
+                     (setq remaining
+                           (thread-last entries
+                             (seq-filter (lambda (e) (plist-get (nth 4 e) :work-item)))
+                             (seq-map #'car)))
+                     (funcall end-main-work)
                      (setq refresh-state (if refresh "[x]" "[-]"))
                      (setq stage 'packages)
                      (setq global-state (if cur-delay "Yielding" "Working")))
@@ -2267,6 +2370,7 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                 (eq act 'repo-install)
                                                 (fboundp 'elpaish-async-build-package-in-sprite))))
                        (when sprite-async-p
+                         (funcall begin-main-work)
                          (funcall ensure-targets))
                        (if sprite-async-p
                            (let ((limit (funcall effective-worker-limit))
@@ -2278,6 +2382,7 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                (let* ((next-pkg (car remaining))
                                       (proceed t))
                                  (when cur-confirm
+                                   (funcall end-main-work)
                                    (setq global-state "Waiting for confirmation")
                                    (funcall render next-pkg)
                                    (let ((wait-t0 (float-time)))
@@ -2287,22 +2392,25 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                     next-pkg
                                                     (length remaining))))
                                      (setq confirm-wait-time
-                                           (+ confirm-wait-time (- (float-time) wait-t0)))))
+                                           (+ confirm-wait-time (- (float-time) wait-t0))))
+                                   (when proceed
+                                     (funcall begin-main-work)))
                                  (if (not proceed)
                                      (progn
+                                       (funcall end-main-work)
                                        (setq cur-paused t)
                                        (setq global-state "Paused")
                                        (logx 'info :msg (format "[elpaish] Paused before %s." next-pkg)
                                              :pkg next-pkg))
+                                   (funcall begin-main-work)
                                    (let* ((pkg (pop remaining))
                                           (entry (assq pkg entries))
                                           (pkg-sym (if (symbolp pkg) pkg (intern (format "%s" pkg))))
                                           (pkg-name (symbol-name pkg-sym))
                                           (t0 (float-time))
                                           (target (when leased-targets (pop idle-targets)))
-                                          (_start (unless work-start (setq work-start t0)))
                                           (finish-item
-                                           (lambda (raw-res &optional schedule-next)
+                                           (lambda (raw-res &optional schedule-next sprite-target sprite-dur)
                                              (let* ((now (float-time))
                                                     (pkg-dur (- now t0))
                                                     (meta (nth 4 entry))
@@ -2314,14 +2422,15 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                                  (list :duration pkg-dur
                                                                        :prev-version (plist-get meta :prev-version)
                                                                        :prev-generated (plist-get meta :prev-generated)
-                                                                       :prev-local-update (plist-get meta :prev-local-update)))))
-                                               (if work-start
-                                                   (progn
-                                                     (setq actual-time (+ actual-time (max 0.0 (- now work-start))))
-                                                     (setq work-start (when (> (map-length active-builds) 0) now)))
-                                                 (setq actual-time (+ actual-time pkg-dur)))
+                                                                       :prev-local-update (plist-get meta :prev-local-update))
+                                                                 (when sprite-target
+                                                                   (list :sprite sprite-target
+                                                                         :sprite-time sprite-dur)))))
                                                (push res results)
                                                (setf (plist-get meta :duration) pkg-dur)
+                                               (when sprite-target
+                                                 (setf (plist-get meta :sprite-target) sprite-target)
+                                                 (setf (plist-get meta :sprite-time) sprite-dur))
                                                (when utd-status
                                                  (setf (plist-get meta :up-to-date) t)
                                                  (setf (plist-get meta :work-item) nil))
@@ -2341,6 +2450,7 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                       ((and remaining cur-delay) "Yielding")
                                                       (t "Working")))
                                                (funcall render pkg)
+                                               (funcall end-main-work)
                                                (when (and schedule-next (not (eq stage 'done)) (not cur-paused))
                                                  (when (or remaining (zerop (map-length active-builds)))
                                                    (funcall schedule-step)))))))
@@ -2351,39 +2461,52 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                   (hash-table-p elpaish-registry)
                                                   (> (hash-table-count elpaish-registry) 0))
                                        (elpaish-load-packages))
-                                     (let ((recipe (elpaish-install--resolve-repository-recipe pkg)))
+                                     (let* ((release-target
+                                             (lambda ()
+                                               (when (and target (member target leased-targets)
+                                                          (not (member target idle-targets)))
+                                                 (push target idle-targets))))
+                                            (complete-sprite-build
+                                             (lambda (sprite-hint handler)
+                                               (when-let* ((build-info (map-elt active-builds pkg)))
+                                                 (let* ((cb-t0 (float-time))
+                                                        (sprite-dur (max 0.0 (- cb-t0 (or (plist-get build-info :start-time) cb-t0))))
+                                                        (sprite-key (or target sprite-hint "sprite")))
+                                                   (map-delete active-builds pkg)
+                                                   (funcall record-sprite-time sprite-key sprite-dur)
+                                                   (funcall release-target)
+                                                   (unless (eq stage 'done)
+                                                     (funcall begin-main-work cb-t0)
+                                                     (funcall finish-item (funcall handler) t sprite-key sprite-dur))))))
+                                            (recipe (elpaish-install--resolve-repository-recipe pkg)))
                                        (if (null recipe)
                                            (progn
-                                             (when (and target (member target leased-targets)
-                                                        (not (member target idle-targets)))
-                                               (push target idle-targets))
+                                             (funcall release-target)
                                              (logx 'warn :msg (format "[elpaish] Skipping %s: no recipe found in repository" pkg-name)
                                                    :pkg pkg-name)
                                              (funcall finish-item (list :status :failed :pkg pkg :error "No recipe found in repository")))
-                                         (let ((fut (condition-case dispatch-err
-                                                        (apply #'elpaish-async-build-package-in-sprite
-                                                               (or recipe pkg)
-                                                               :stream stream
-                                                               (when target (list :sprite target)))
-                                                      (error
-                                                       (list :status :failed :pkg pkg :error (error-message-string dispatch-err))))))
+                                         (let* ((dispatch-t0 (float-time))
+                                                (fut (condition-case dispatch-err
+                                                         (apply #'elpaish-async-build-package-in-sprite
+                                                                (or recipe pkg)
+                                                                :stream stream
+                                                                (when target (list :sprite target)))
+                                                       (error
+                                                        (list :status :failed :pkg pkg :error (error-message-string dispatch-err))))))
                                            (if (and (fboundp 'sprite-future-p) (funcall 'sprite-future-p fut))
                                                (progn
                                                  (setq is-async-item t)
                                                  (setf (map-elt active-builds pkg)
-                                                       (list :future fut :target target :start-time t0 :entry entry))
+                                                       (list :future fut :target target :start-time dispatch-t0 :entry entry))
                                                  (setq global-state (funcall compiling-state-label))
                                                  (funcall render pkg)
+                                                 (funcall end-main-work)
                                                  (funcall 'sprite-future-then
                                                   fut
                                                   (lambda (build-res)
-                                                    (when (map-contains-key active-builds pkg)
-                                                      (map-delete active-builds pkg)
-                                                      (when (and target (member target leased-targets)
-                                                                 (not (member target idle-targets)))
-                                                        (push target idle-targets))
-                                                      (unless (eq stage 'done)
-                                                        (let ((raw-res
+                                                    (funcall complete-sprite-build
+                                                             (plist-get build-res :sprite)
+                                                             (lambda ()
                                                                (condition-case install-err
                                                                    (if (eq (plist-get build-res :status) :ok)
                                                                        (progn
@@ -2437,34 +2560,30 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                                   (logx 'error :msg (format "[elpaish] Failed to install %s: %s"
                                                                                             pkg (error-message-string install-err))
                                                                         :pkg pkg :error (error-message-string install-err))
-                                                                  (list :status :failed :pkg pkg :error (error-message-string install-err))))))
-                                                          (funcall finish-item raw-res t)))))
+                                                                  (list :status :failed :pkg pkg :error (error-message-string install-err)))))))
                                                   (lambda (reject-val)
-                                                    (when (map-contains-key active-builds pkg)
-                                                      (map-delete active-builds pkg)
-                                                      (when (and target (member target leased-targets)
-                                                                 (not (member target idle-targets)))
-                                                        (push target idle-targets))
-                                                      (unless (eq stage 'done)
-                                                        (let* ((err-msg (elpaish-install--rejection-message reject-val))
-                                                               (raw-res (list :status :failed :pkg pkg :error err-msg :stage :sprite-dispatch)))
-                                                          (logx 'error :msg (format "[elpaish] Sprite build rejected for %s: %s" pkg err-msg)
-                                                                :pkg pkg :error err-msg)
-                                                          (funcall finish-item raw-res t))))))
+                                                    (funcall complete-sprite-build
+                                                             nil
+                                                             (lambda ()
+                                                               (let* ((err-msg (elpaish-install--rejection-message reject-val))
+                                                                      (raw-res (list :status :failed :pkg pkg :error err-msg :stage :sprite-dispatch)))
+                                                                 (logx 'error :msg (format "[elpaish] Sprite build rejected for %s: %s" pkg err-msg)
+                                                                       :pkg pkg :error err-msg)
+                                                                 raw-res)))))
                                                  (when (and remaining
                                                             (not cur-paused)
                                                             (not (eq stage 'done))
                                                             (< (map-length active-builds) (funcall effective-worker-limit))
                                                             (or (null leased-targets) (consp idle-targets)))
                                                    (funcall schedule-step)))
-                                             (when (and target (member target leased-targets)
-                                                        (not (member target idle-targets)))
-                                               (push target idle-targets))
+                                             (funcall release-target)
                                              (funcall finish-item fut)))))))))
                               ((and (null remaining) (zerop (map-length active-builds)))
+                               (funcall end-main-work)
                                (setq stage 'quickstart)
                                (setq global-state "Working"))
                               (t
+                               (funcall end-main-work)
                                (setq is-async-item t)
                                (setq global-state (if cur-paused "Paused" (funcall compiling-state-label))))))
                          (if remaining
@@ -2494,11 +2613,11 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                            :pkg next-pkg))
                                  (let* ((pkg (pop remaining))
                                         (entry (assq pkg entries))
-                                        (t0 (float-time))
-                                        (_start (setq work-start t0))
+                                        (t0 (funcall begin-main-work))
                                         (finish-item
                                          (lambda (raw-res)
-                                           (let* ((pkg-dur (- (float-time) t0))
+                                           (let* ((now (float-time))
+                                                  (pkg-dur (- now t0))
                                                   (meta (nth 4 entry))
                                                   (status (plist-get raw-res :status))
                                                   (utd-status (memq status '(:up-to-date :already-installed)))
@@ -2509,8 +2628,7 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                                      :prev-version (plist-get meta :prev-version)
                                                                      :prev-generated (plist-get meta :prev-generated)
                                                                      :prev-local-update (plist-get meta :prev-local-update)))))
-                                             (setq actual-time (+ actual-time pkg-dur)
-                                                   work-start nil)
+                                             (funcall end-main-work now)
                                              (push res results)
                                              (setf (plist-get meta :duration) pkg-dur)
                                              (when utd-status
@@ -2547,8 +2665,8 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                      (setq quickstart-state "[...]")
                      (setq global-state "Working")
                      (funcall render)
-                     (let* ((t0 (float-time))
-                            (final-results (nreverse results))
+                     (funcall begin-main-work)
+                     (let* ((final-results (nreverse results))
                             (changed (seq-some (lambda (res)
                                                  (memq (plist-get res :status) '(:installed :upgraded)))
                                                final-results))
@@ -2570,7 +2688,7 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                   (setq cleanup-state (format "[!] %s" (error-message-string clean-err)))))
                              (setq cleanup-state "[x] 0 legacy packages cleaned"))
                          (setq cleanup-state "[-]"))
-                       (setq actual-time (+ actual-time (- (float-time) t0)))
+                       (funcall end-main-work)
                        (setq end-time (float-time))
                        (when (timerp heartbeat)
                          (cancel-timer heartbeat)
@@ -2588,9 +2706,11 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                          (run-hook-with-args 'elpaish-install-bootstrap-finished-functions results act)
                          (when callback (funcall callback results))))))
                 (quit
-                 (setq cur-paused t global-state "Paused" work-start nil)
+                 (funcall end-main-work)
+                 (setq cur-paused t global-state "Paused")
                  (message "Operation paused; press c to continue."))
                 (error
+                 (funcall end-main-work)
                  (when (timerp heartbeat)
                    (cancel-timer heartbeat)
                    (setq heartbeat nil))
@@ -2619,10 +2739,18 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
             (when (timerp heartbeat)
               (cancel-timer heartbeat)
               (setq heartbeat nil))
-            (let ((in-flight (map-values active-builds)))
+            (let ((in-flight (map-values active-builds))
+                  (cancel-now (float-time)))
+              (setq end-time cancel-now)
+              (seq-do (lambda (info)
+                        (when-let* ((t0 (plist-get info :start-time)))
+                          (funcall record-sprite-time
+                                   (or (plist-get info :target) "sprite")
+                                   (max 0.0 (- cancel-now t0)))))
+                      in-flight)
               (clrhash active-builds)
+              (funcall end-main-work cancel-now)
               (setq idle-targets (copy-sequence leased-targets))
-              (setq end-time (float-time))
               (setq remaining nil)
               (setq stage 'done)
               (setq cur-paused nil)
@@ -2734,7 +2862,8 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                    idle-targets (copy-sequence leased-targets)
                                    stage 'packages
                                    end-time nil
-                                   work-start nil
+                                   main-work-start nil
+                                   active-span-start nil
                                    cur-paused nil
                                    timer nil
                                    heartbeat nil
