@@ -428,6 +428,7 @@
  :branch "main"
  :test-dir "test"
  :requires '(hitl mcpkit annotated-completing-read)
+ :info-files "docs/mailx.org"
  :summary "Declarative mail routing, classification, attention views, and bulk triage"
  :url "https://github.com/tychoish/mailx"
  :keywords '("mail" "convenience" "tools"))
