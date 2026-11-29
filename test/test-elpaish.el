@@ -4548,6 +4548,106 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
            (should (string-match-p "\\[active: 7\\.35s, main: 1\\.50s, sprites: 10\\.10s\\]" summary-msg)))
        (remove-hook 'logx-event-hook hook-fn)))))
 
+(ert-deftest elpaish-test-local-install-skips-up-to-date-by-commit-hash ()
+  "Local upgrade skips packages whose installed commit hash matches clean git HEAD."
+  (elpaish-test-with-temp-env
+   (let* ((package-user-dir (expand-file-name "elpa" temp-dir))
+          (package-alist nil)
+          (package-selected-packages nil)
+          (package-quickstart nil)
+          (repo-a (expand-file-name "repo-a" temp-dir))
+          (repo-b (expand-file-name "repo-b" temp-dir))
+          (built nil)
+          (elpaish-install--active-cancel-handle nil))
+     (make-directory package-user-dir t)
+     (dolist (spec `((,repo-a "pkg-ha") (,repo-b "pkg-hb")))
+       (let ((dir (car spec))
+             (name (cadr spec)))
+         (elpaish-test-create-dummy-pkg dir name "1.0" name)
+         (let ((default-directory dir))
+           (call-process "git" nil nil nil "init")
+           (call-process "git" nil nil nil "config" "user.email" "test@example.com")
+           (call-process "git" nil nil nil "config" "user.name" "Test")
+           (call-process "git" nil nil nil "add" ".")
+           (call-process "git" nil nil nil "commit" "-m" "init"))))
+     (elpaish-register-package 'pkg-ha repo-a)
+     (elpaish-register-package 'pkg-hb repo-b)
+     (let ((orig-build (symbol-function 'elpaish-build-package)))
+       (cl-letf (((symbol-function 'display-buffer) #'ignore)
+                 ((symbol-function 'package--save-selected-packages) #'ignore)
+                 ((symbol-function 'elpaish-build-package)
+                  (lambda (recipe &rest args)
+                    (push (intern (elpaish-recipe-name recipe)) built)
+                    (apply orig-build recipe args))))
+         ;; 1. Initial install builds both and caches commit hashes
+         (elpaish-install-local-packages '(pkg-ha pkg-hb) :sync t)
+         (should (equal (sort (copy-sequence built) #'string<) '(pkg-ha pkg-hb)))
+         (should (elpaish-install--read-installed-commit 'pkg-ha))
+         (should (elpaish-install--read-installed-commit 'pkg-hb))
+         ;; 2. Second run skips both cleanly
+         (setq built nil)
+         (elpaish-install-local-packages '(pkg-ha pkg-hb) :sync t)
+         (should-not built)
+         (with-current-buffer "*ELPAish Upgrade Progress*"
+           (should (string-match-p "2 current, 0 work items" (buffer-string))))
+         ;; 3. New commit in repo-b rebuilds only pkg-hb
+         (with-temp-file (expand-file-name "pkg-hb.el" repo-b)
+           (insert ";;; pkg-hb.el --- pkg-hb -*- lexical-binding: t; -*-\n"
+                   ";; Version: 1.0\n"
+                   ";; Updated\n"
+                   "(provide 'pkg-hb)\n"
+                   ";;; pkg-hb.el ends here\n"))
+         (let ((default-directory repo-b))
+           (call-process "git" nil nil nil "add" "pkg-hb.el")
+           (call-process "git" nil nil nil "commit" "-m" "update b"))
+         (setq built nil)
+         (elpaish-install-local-packages '(pkg-ha pkg-hb) :sync t)
+         (should (equal built '(pkg-hb)))
+         ;; 4. Uncommitted change in repo-a rebuilds pkg-a and does NOT cache clean hash
+         (with-temp-file (expand-file-name "pkg-ha.el" repo-a)
+           (insert ";;; pkg-ha.el --- pkg-ha -*- lexical-binding: t; -*-\n"
+                   ";; Version: 1.0\n"
+                   ";; Dirty\n"
+                   "(provide 'pkg-ha)\n"
+                   ";;; pkg-ha.el ends here\n"))
+         (setq built nil)
+         (elpaish-install-local-packages '(pkg-ha pkg-hb) :sync t)
+         (should (equal built '(pkg-ha)))
+         (should-not (elpaish-install--read-installed-commit 'pkg-ha))
+         ;; 5. Revert dirty edit and :force rebuilds even if clean
+         (let ((default-directory repo-a))
+           (call-process "git" nil nil nil "checkout" "--" "pkg-ha.el"))
+         (setq built nil)
+         (elpaish-install-local-packages '(pkg-ha pkg-hb) :sync t)
+         (should (equal built '(pkg-ha)))
+         (should (elpaish-install--read-installed-commit 'pkg-ha))
+         (setq built nil)
+         (elpaish-install-local-packages '(pkg-ha pkg-hb) :sync t :force t)
+         (should (equal (sort (copy-sequence built) #'string<) '(pkg-ha pkg-hb))))))))
+
+(ert-deftest elpaish-test-archive-upgrade-skips-matching-commit-hash ()
+  "Archive upgrade skips packages whose cached commit matches archive :commit."
+  (elpaish-test-with-temp-env
+   (let* ((package-user-dir (expand-file-name "elpa" temp-dir))
+          (inst-dir (expand-file-name "pkg-arc-20261120.100000" package-user-dir))
+          (inst-desc (package-desc-create :name 'pkg-arc
+                                          :version '(20261120 100000)
+                                          :dir inst-dir))
+          (arch-desc (package-desc-create :name 'pkg-arc
+                                          :version '(20261129 120000)
+                                          :extras '((:commit . "deadbeef1234"))))
+          (package-alist `((pkg-arc ,inst-desc)))
+          (package-archive-contents `((pkg-arc ,arch-desc))))
+     (make-directory inst-dir t)
+     ;; Without cached commit, newer archive version is not up to date
+     (should-not (elpaish-install--package-up-to-date-p 'pkg-arc 'upgrade))
+     ;; With matching cached commit, archive upgrade sees it as up to date
+     (elpaish-install--write-installed-commit inst-desc "deadbeef1234" 'snapshot)
+     (should (elpaish-install--package-up-to-date-p 'pkg-arc 'upgrade))
+     ;; With different commit, needs upgrade
+     (elpaish-install--write-installed-commit inst-desc "cafebabe5678" 'snapshot)
+     (should-not (elpaish-install--package-up-to-date-p 'pkg-arc 'upgrade)))))
+
 (ert-deftest elpaish-test-upgrade-parallel-cancel-records-sprite-time ()
   "Cancelling active sprite builds records their partial elapsed time."
   (elpaish-test-with-temp-env
@@ -4599,6 +4699,95 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
            (should (< (abs (- (plist-get ctx :sprite-time) 5.5)) 0.01))
            (should (< (abs (- (plist-get ctx :active-wall-time) 3.0)) 0.01))
            (should (< (abs (- (plist-get ctx :wait-time) 1.0)) 0.01))))))))
+
+(ert-deftest elpaish-test-process-package-caches-and-skips-archive-commit ()
+  "`elpaish-install--process-package' caches `:commit' and skips matching upgrades."
+  (elpaish-test-with-temp-env
+   (let* ((package-user-dir (expand-file-name "elpa" temp-dir))
+          (inst-dir (expand-file-name "pkg-pc-20261120.100000" package-user-dir))
+          (inst-desc (package-desc-create :name 'pkg-pc
+                                          :version '(20261120 100000)
+                                          :dir inst-dir))
+          (arch-desc (package-desc-create :name 'pkg-pc
+                                          :version '(20261129 120000)
+                                          :extras '((:commit . "abc123def456"))))
+          (package-alist nil)
+          (package-archive-contents `((pkg-pc ,arch-desc)))
+          (upgrade-called 0))
+     (make-directory inst-dir t)
+     (cl-letf (((symbol-function 'package-installed-p)
+                (lambda (p) (and (eq p 'pkg-pc) (not (null package-alist)))))
+               ((symbol-function 'package-install)
+                (lambda (p)
+                  (setq package-alist `((,p ,inst-desc)))))
+               ((symbol-function 'package-upgrade)
+                (lambda (_p) (cl-incf upgrade-called))))
+       ;; Fresh install writes .elpaish-commit from archive extras
+       (let ((res (elpaish-install--process-package 'pkg-pc 'install nil)))
+         (should (eq (plist-get res :status) :installed))
+         (should (equal (plist-get (elpaish-install--read-installed-commit 'pkg-pc) :commit)
+                        "abc123def456")))
+       ;; Subsequent upgrade with matching archive :commit skips package-upgrade
+       (let ((res (elpaish-install--process-package 'pkg-pc 'upgrade nil)))
+         (should (eq (plist-get res :status) :up-to-date))
+         (should (= upgrade-called 0)))))))
+
+(ert-deftest elpaish-test-local-async-sprite-skips-current-without-acquiring-fleet ()
+  "Async sprite `repo-install' skips clean matching packages without spawning sprites."
+  (elpaish-test-with-temp-env
+   (let* ((package-user-dir (expand-file-name "elpa" temp-dir))
+          (package-alist nil)
+          (package-selected-packages nil)
+          (package-quickstart nil)
+          (repo (expand-file-name "mono" temp-dir))
+          (sub-a (expand-file-name "pkg-sa" repo))
+          (sub-b (expand-file-name "pkg-sb" repo))
+          (queue nil)
+          (acquired-called nil)
+          (dispatch-called nil)
+          (callback-res nil)
+          (elpaish-install--active-cancel-handle nil))
+     (make-directory package-user-dir t)
+     (elpaish-test-create-dummy-pkg sub-a "pkg-sa" "1.0" "Sub A")
+     (elpaish-test-create-dummy-pkg sub-b "pkg-sb" "1.0" "Sub B")
+     (let ((default-directory repo))
+       (call-process "git" nil nil nil "init")
+       (call-process "git" nil nil nil "config" "user.email" "test@example.com")
+       (call-process "git" nil nil nil "config" "user.name" "Test")
+       (call-process "git" nil nil nil "add" ".")
+       (call-process "git" nil nil nil "commit" "-m" "init"))
+     (elpaish-register-package 'pkg-sa repo :source-dir "pkg-sa")
+     (elpaish-register-package 'pkg-sb repo :source-dir "pkg-sb")
+     ;; Install pkg-sa first synchronously so its :source-dir hash is cached
+     (cl-letf (((symbol-function 'display-buffer) #'ignore)
+               ((symbol-function 'package--save-selected-packages) #'ignore))
+       (elpaish-install-local-packages '(pkg-sa) :sync t)
+       ;; Dirtying pkg-sb must NOT invalidate pkg-sa's clean :source-dir hash
+       (with-temp-file (expand-file-name "pkg-sb.el" sub-b)
+         (insert ";; dirty\n"))
+       (should (elpaish-install--repo-clean-hash (map-elt elpaish-registry "pkg-sa")))
+       (should-not (elpaish-install--repo-clean-hash (map-elt elpaish-registry "pkg-sb"))))
+     ;; Clean pkg-sb, then run async sprite repo-install on pkg-sa alone
+     (let ((default-directory repo))
+       (call-process "git" nil nil nil "checkout" "--" "pkg-sb"))
+     (cl-letf (((symbol-function 'display-buffer) #'ignore)
+               ((symbol-function 'run-at-time)
+                (lambda (_delay repeat fn &rest _)
+                  (unless repeat (setq queue (append queue (list fn))))
+                  'fake-timer))
+               ((symbol-function 'cancel-timer) #'ignore)
+               ((symbol-function 'elpaish-async-acquire-sprite-targets)
+                (lambda (&rest _) (setq acquired-called t) '("work.0.worker-0")))
+               ((symbol-function 'elpaish-async-build-package-in-sprite)
+                (lambda (&rest _) (setq dispatch-called t) nil)))
+       (elpaish-install-local-packages '(pkg-sa) :async t :workers 2
+                                       :callback (lambda (res) (setq callback-res res)))
+       (while queue (funcall (pop queue)))
+       (should-not acquired-called)
+       (should-not dispatch-called)
+       (should (null callback-res))
+       (with-current-buffer "*ELPAish Upgrade Progress*"
+         (should (string-match-p "1 current, 0 work items" (buffer-string))))))))
 
 (provide 'test-elpaish)
 ;;; test-elpaish.el ends here

@@ -40,6 +40,9 @@
 (declare-function elpaish--git-string "elpaish" (dir &rest args))
 (declare-function elpaish--git-lines "elpaish" (dir &rest args))
 (declare-function elpaish--resolve-repo-path "elpaish" (recipe))
+(declare-function elpaish--local-repo-path "elpaish" (recipe))
+(declare-function elpaish--current-hash "elpaish" (repo-dir &optional source-dir-rel))
+(declare-function elpaish--recipe-source-dir-relative "elpaish" (recipe))
 (declare-function elpaish-load-packages "elpaish-recipes" (&optional files))
 (declare-function annotated-completing-read "annotated-completing-read" (table &rest args))
 
@@ -422,6 +425,114 @@ so `package-install-file' handles them directly."
               (error "Refusing to install %s: main file %s missing from artifact %s"
                      name main-file (file-name-nondirectory artifact)))))))))
 
+(defconst elpaish-install--commit-marker-file ".elpaish-commit"
+  "Filename inside an installed package directory caching build commit info.")
+
+(defun elpaish-install--repo-clean-hash (recipe)
+  "Return clean Git HEAD hash for RECIPE, or nil if dirty or non-Git."
+  (when-let* ((repo-dir (and recipe
+                             (fboundp 'elpaish--local-repo-path)
+                             (elpaish--local-repo-path recipe)))
+              ((file-directory-p repo-dir))
+              ((file-exists-p (expand-file-name ".git" repo-dir))))
+    (let* ((rel (and (fboundp 'elpaish--recipe-source-dir-relative)
+                     (elpaish--recipe-source-dir-relative recipe)))
+           (dirty (if rel
+                      (elpaish--git-string repo-dir "status" "--porcelain" "--" rel)
+                    (elpaish--git-string repo-dir "status" "--porcelain"))))
+      (when (or (null dirty) (string-empty-p (string-trim dirty)))
+        (let ((hash (and (fboundp 'elpaish--current-hash)
+                         (elpaish--current-hash repo-dir rel))))
+          (when (and (stringp hash)
+                     (not (string-empty-p hash))
+                     (not (equal hash "uncommitted")))
+            hash))))))
+
+(defun elpaish-install--read-installed-commit (pkg)
+  "Return cached commit plist (:commit HASH :stream STREAM) for PKG, or nil."
+  (when-let* ((desc (and (boundp 'package-alist) (cadr (assq pkg package-alist))))
+              ((package-desc-p desc))
+              (dir (package-desc-dir desc))
+              ((stringp dir))
+              (marker (expand-file-name elpaish-install--commit-marker-file dir))
+              ((file-readable-p marker)))
+    (condition-case nil
+        (with-temp-buffer
+          (insert-file-contents marker)
+          (let ((data (read (current-buffer))))
+            (cond
+             ((and (stringp data)
+                   (not (string-empty-p data))
+                   (not (equal data "uncommitted")))
+              (list :commit data))
+             ((and (listp data)
+                   (stringp (plist-get data :commit))
+                   (not (string-empty-p (plist-get data :commit)))
+                   (not (equal (plist-get data :commit) "uncommitted")))
+              data))))
+      (error nil))))
+
+(defun elpaish-install--write-installed-commit (desc commit &optional stream)
+  "Record COMMIT and STREAM in DESC's install directory, or remove if nil."
+  (when-let* ((desc-ok (package-desc-p desc))
+              (dir (package-desc-dir desc))
+              ((stringp dir))
+              ((file-directory-p dir)))
+    (ignore desc-ok)
+    (let ((marker (expand-file-name elpaish-install--commit-marker-file dir)))
+      (if (and (stringp commit)
+               (not (string-empty-p commit))
+               (not (equal commit "uncommitted")))
+          (with-temp-file marker
+            (insert (prin1-to-string (list :commit commit :stream stream)) "\n"))
+        (when (file-exists-p marker)
+          (delete-file marker))))))
+
+(defun elpaish-install--archive-commit (arch-desc)
+  "Return the `:commit' extra string from ARCH-DESC, or nil."
+  (when (package-desc-p arch-desc)
+    (let ((commit (cdr (assq :commit (package-desc-extras arch-desc)))))
+      (when (and (stringp commit) (not (string-empty-p commit)))
+        commit))))
+
+(defun elpaish-install--install-built-artifact (pkg artifact recipe &optional prev-ver clean-hash stream notify)
+  "Verify and install ARTIFACT for PKG and RECIPE, caching CLEAN-HASH.
+PREV-VER is the prior version string if upgrading.  STREAM is recorded in
+the commit marker.  When NOTIFY is non-nil, log installation and run
+package-updated hooks.  Returns a result plist with `:desc'."
+  (elpaish-install--verify-artifact artifact recipe)
+  (let* ((pkg-sym (if (symbolp pkg) pkg (intern (format "%s" pkg))))
+         (pkg-name (symbol-name pkg-sym))
+         (built-desc (package-install-file artifact))
+         (desc (or (seq-find (lambda (candidate)
+                               (equal (package-desc-version candidate)
+                                      (package-desc-version built-desc)))
+                             (cdr (assq (package-desc-name built-desc) package-alist)))
+                   built-desc))
+         (new-ver (and desc (package-version-join (package-desc-version desc))))
+         (status (if prev-ver :upgraded :installed))
+         (res (list :status status
+                    :pkg pkg
+                    :from prev-ver
+                    :to new-ver
+                    :desc desc)))
+    (elpaish-install--write-installed-commit
+     desc
+     (when (equal clean-hash (elpaish-install--repo-clean-hash recipe))
+       clean-hash)
+     stream)
+    (when (and desc (fboundp 'package--reload-previously-loaded))
+      (condition-case nil
+          (package--reload-previously-loaded desc)
+        (error nil)))
+    (when notify
+      (logx 'info :msg (format "[elpaish] Installed %s (%s)"
+                               pkg-name (or new-ver ""))
+            :pkg pkg-name :version new-ver)
+      (elpaish-install--run-package-updated-hooks
+       pkg-sym (if prev-ver 'upgraded 'installed) res))
+    res))
+
 (defun elpaish-install--process-repository-package (pkg &optional stream)
   "Build and install single repository package PKG for STREAM.
 Returns a result plist with `:status', `:pkg', `:from', `:to', `:desc',
@@ -446,6 +557,7 @@ or `:error' on failure."
           (list :status :failed :pkg pkg :error "No recipe found in repository"))
       (let* ((temp-dir (make-temp-file "elpaish-install-repo-" t))
              (build-dir (expand-file-name "build" temp-dir))
+             (clean-hash (elpaish-install--repo-clean-hash recipe))
              (elpaish-sign-packages nil))
         (unwind-protect
             (condition-case err
@@ -456,32 +568,8 @@ or `:error' on failure."
                         (logx 'error :msg (format "[elpaish] Failed to build %s: %s" pkg-name err-msg)
                               :pkg pkg-name :error err-msg)
                         (list :status :failed :pkg pkg :error err-msg))
-                    (elpaish-install--verify-artifact artifact recipe)
-                    (let* ((built-desc (package-install-file artifact))
-                           (desc (or (seq-find (lambda (candidate)
-                                                 (equal (package-desc-version candidate)
-                                                        (package-desc-version built-desc)))
-                                               (cdr (assq (package-desc-name built-desc) package-alist)))
-                                     built-desc))
-                           (new-ver (and desc (package-version-join (package-desc-version desc))))
-                           (status (if prev-ver :upgraded :installed))
-                           (res (list :status status
-                                      :pkg pkg
-                                      :from prev-ver
-                                      :to new-ver
-                                      :desc desc)))
-                      (when (and desc (fboundp 'package--reload-previously-loaded))
-                        (condition-case nil
-                            (package--reload-previously-loaded desc)
-                          (error nil)))
-                      (logx 'info :msg (format "[elpaish] Installed %s (%s)"
-                                               pkg-name (or new-ver ""))
-                            :pkg pkg-name :version new-ver)
-                      (elpaish-install--run-package-updated-hooks
-                       pkg-sym
-                       (if prev-ver 'upgraded 'installed)
-                       res)
-                      res)))
+                    (elpaish-install--install-built-artifact
+                     pkg artifact recipe prev-ver clean-hash effective-stream t)))
               (error
                (logx 'error :msg (format "[elpaish] Failed %s: %s"
                                          pkg-name (error-message-string err))
@@ -558,24 +646,20 @@ selection across installed, upgrade, or all), see
                           (unless (eq key :name)
                             (setq args (append args (list key value))))))
                       (apply #'elpaish-register-package name repository args))))
+                 (clean-hash (elpaish-install--repo-clean-hash recipe))
                  (artifact (elpaish-build-package recipe 'snapshot
                                                   (expand-file-name "build" temp-dir))))
             (unless artifact
               (error "Could not build package %s" (elpaish-recipe-name recipe)))
-            (elpaish-install--verify-artifact artifact recipe)
-            (let* ((built-desc (package-install-file artifact))
-                   (desc (or (seq-find (lambda (candidate)
-                                         (equal (package-desc-version candidate)
-                                                (package-desc-version built-desc)))
-                                       (cdr (assq (package-desc-name built-desc) package-alist)))
-                             built-desc)))
-              (when (and desc (fboundp 'package--reload-previously-loaded))
-                (package--reload-previously-loaded desc))
-              desc))
+            (plist-get
+             (elpaish-install--install-built-artifact
+              (intern (elpaish-recipe-name recipe))
+              artifact recipe nil clean-hash 'snapshot nil)
+             :desc))
         (delete-directory temp-dir t))))))
 
 ;;;###autoload
-(cl-defun elpaish-install-local-packages (&optional scope &key stream sync async delay confirm cleanup callback workers)
+(cl-defun elpaish-install-local-packages (&optional scope &key stream sync async delay confirm cleanup callback workers force)
   "Build and install packages from the local ELPAish repository into Emacs.
 Unlike `elpaish-install-packages' (which installs pre-built archives from
 `package-archives') and `elpaish-install-local' (which builds a single
@@ -609,6 +693,7 @@ confirmation prompts before each work item.  CLEANUP enables cleaning stale
 duplicate versions.  CALLBACK is invoked with the list of installed
 `package-desc' objects on completion.  WORKERS overrides
 `elpaish-install-local-workers' for concurrent sprite builds when async.
+FORCE rebuilds and reinstalls even when the installed commit matches HEAD.
 Returns list of installed `package-desc' objects when synchronous, or a
 cancellation handle function when asynchronous."
   (interactive
@@ -647,8 +732,9 @@ cancellation handle function when asynchronous."
                                                     :require-match t)
                        (completing-read prompt table nil t nil nil "installed"))))
         (intern (downcase (string-trim choice)))))
-    :sync (not (null current-prefix-arg))
-    :async (null current-prefix-arg)))
+    :sync (and current-prefix-arg (not (equal current-prefix-arg '(16))))
+    :async (or (null current-prefix-arg) (equal current-prefix-arg '(16)))
+    :force (equal current-prefix-arg '(16))))
   (require 'elpaish)
   (require 'elpaish-recipes)
   (require 'package)
@@ -708,7 +794,8 @@ cancellation handle function when asynchronous."
                :stream effective-stream
                :confirm confirm
                :cleanup cleanup
-               :workers workers)))
+               :workers workers
+               :force force)))
         (if is-sync
             (funcall extract-descs run-res)
           run-res)))))
@@ -725,7 +812,7 @@ error object, another list, or any other value; none of these may signal."
    ((consp reject-val) (format "%s" (cdr reject-val)))
    (t (format "%S" reject-val))))
 
-(cl-defun elpaish-install-local-package (&optional package &key stream sync async delay confirm cleanup callback workers)
+(cl-defun elpaish-install-local-package (&optional package &key stream sync async delay confirm cleanup callback workers force)
   "Build and install a PACKAGE from the local ELPAish repository into Emacs.
 PACKAGE can be a package symbol, string name, recipe, or a list of packages.
 When called interactively, prompts with an ACR (`annotated-completing-read')
@@ -741,6 +828,7 @@ confirmation prompts.  CLEANUP enables removing older duplicate versions.
 CALLBACK is an optional function invoked with the installed `package-desc'
 object (or list of objects) upon completion.  WORKERS overrides
 `elpaish-install-local-workers' for concurrent sprite builds when async.
+FORCE rebuilds and reinstalls even when the installed commit matches HEAD.
 
 Returns the installed `package-desc' object (or list of `package-desc' objects
 if multiple packages were selected or passed) when synchronous, or a
@@ -795,6 +883,7 @@ cancellation handle function when asynchronous."
                :confirm confirm
                :cleanup cleanup
                :workers workers
+               :force force
                :callback wrapped-cb)))
     (if is-sync
         (if is-list
@@ -814,7 +903,25 @@ if an update is available.  If REFRESH is non-nil, refresh archive contents."
     (package-initialize))
   (when refresh
     (package-refresh-contents))
-  (let ((act (or action 'upgrade)))
+  (let* ((act (or action 'upgrade))
+         (arch-commit (elpaish-install--archive-commit
+                       (and (boundp 'package-archive-contents)
+                            (listp package-archive-contents)
+                            (cadr (assq pkg package-archive-contents)))))
+         (finalize-desc
+          (lambda (desc &optional reload)
+            (elpaish-install--write-installed-commit desc arch-commit nil)
+            (when (and reload desc (fboundp 'package--reload-previously-loaded))
+              (condition-case nil
+                  (package--reload-previously-loaded desc)
+                (error nil)))))
+         (install-fresh
+          (lambda ()
+            (package-install pkg)
+            (funcall finalize-desc (cadr (assq pkg package-alist)) t)
+            (let ((res (list :status :installed :pkg pkg)))
+              (elpaish-install--run-package-updated-hooks pkg 'installed res)
+              res))))
     (condition-case err
         (pcase act
           ('reinstall
@@ -830,40 +937,21 @@ if an update is available.  If REFRESH is non-nil, refresh archive contents."
                     (new-ver (and new-desc
                                   (package-version-join (package-desc-version new-desc))))
                     (res (list :status :upgraded :pkg pkg :from prev-ver :to new-ver)))
-               (when (and new-desc (fboundp 'package--reload-previously-loaded))
-                 (condition-case nil
-                     (package--reload-previously-loaded new-desc)
-                   (error nil)))
+               (funcall finalize-desc new-desc t)
                (elpaish-install--run-package-updated-hooks pkg 'upgraded res)
                res)))
           ('install
-           (cond
-            ((package-installed-p pkg)
-             (list :status :already-installed :pkg pkg))
-            (t
-             (package-install pkg)
-             (when (fboundp 'package--reload-previously-loaded)
-               (when-let* ((desc (cadr (assq pkg package-alist))))
-                 (condition-case nil
-                     (package--reload-previously-loaded desc)
-                   (error nil))))
-             (let ((res (list :status :installed :pkg pkg)))
-               (elpaish-install--run-package-updated-hooks
-                pkg 'installed res)
-               res))))
+           (if (package-installed-p pkg)
+               (list :status :already-installed :pkg pkg)
+             (funcall install-fresh)))
           (_
            (cond
             ((not (package-installed-p pkg))
-             (package-install pkg)
-             (when (fboundp 'package--reload-previously-loaded)
-               (when-let* ((desc (cadr (assq pkg package-alist))))
-                 (condition-case nil
-                     (package--reload-previously-loaded desc)
-                   (error nil))))
-             (let ((res (list :status :installed :pkg pkg)))
-               (elpaish-install--run-package-updated-hooks
-                pkg 'installed res)
-               res))
+             (funcall install-fresh))
+            ((and arch-commit
+                  (equal arch-commit
+                         (plist-get (elpaish-install--read-installed-commit pkg) :commit)))
+             (list :status :up-to-date :pkg pkg))
             ((fboundp 'package-upgrade)
              (let* ((installed-desc (cadr (assq pkg package-alist)))
                     (inst-ver (and installed-desc (package-desc-version installed-desc))))
@@ -875,8 +963,8 @@ if an update is available.  If REFRESH is non-nil, refresh archive contents."
                             (from-str (and inst-ver (package-version-join inst-ver)))
                             (to-str (and new-ver (package-version-join new-ver)))
                             (res (list :status :upgraded :pkg pkg :from from-str :to to-str)))
-                       (elpaish-install--run-package-updated-hooks
-                        pkg 'upgraded res)
+                       (funcall finalize-desc new-desc nil)
+                       (elpaish-install--run-package-updated-hooks pkg 'upgraded res)
                        res))
                  (user-error
                   (list :status :up-to-date :pkg pkg))
@@ -887,22 +975,16 @@ if an update is available.  If REFRESH is non-nil, refresh archive contents."
                     (archive-desc (cadr (assq pkg package-archive-contents)))
                     (inst-ver (and installed-desc (package-desc-version installed-desc)))
                     (arch-ver (and archive-desc (package-desc-version archive-desc))))
-               (cond
-                ((and inst-ver arch-ver (version-list-< inst-ver arch-ver))
-                 (package-install pkg)
-                 (when (fboundp 'package--reload-previously-loaded)
-                   (when-let* ((new-desc (cadr (assq pkg package-alist))))
-                     (condition-case nil
-                         (package--reload-previously-loaded new-desc)
-                       (error nil))))
-                 (let* ((from-str (package-version-join inst-ver))
-                        (to-str (package-version-join arch-ver))
-                        (res (list :status :upgraded :pkg pkg :from from-str :to to-str)))
-                   (elpaish-install--run-package-updated-hooks
-                    pkg 'upgraded res)
-                   res))
-                (t
-                 (list :status :up-to-date :pkg pkg))))))))
+               (if (and inst-ver arch-ver (version-list-< inst-ver arch-ver))
+                   (progn
+                     (package-install pkg)
+                     (funcall finalize-desc (cadr (assq pkg package-alist)) t)
+                     (let* ((from-str (package-version-join inst-ver))
+                            (to-str (package-version-join arch-ver))
+                            (res (list :status :upgraded :pkg pkg :from from-str :to to-str)))
+                       (elpaish-install--run-package-updated-hooks pkg 'upgraded res)
+                       res))
+                 (list :status :up-to-date :pkg pkg)))))))
       (error
        (list :status :failed :pkg pkg :error (error-message-string err))))))
 
@@ -1438,14 +1520,24 @@ Inspects `package-alist' and `package-user-dir' using VERSION-STR if given."
           :prev-generated prev-gen
           :prev-local-update prev-local)))
 
-(defun elpaish-install--package-up-to-date-p (pkg &optional action)
-  "Return non-nil when PKG is already up to date for ACTION."
+(defun elpaish-install--package-up-to-date-p (pkg &optional action stream)
+  "Return non-nil when PKG is already up to date for ACTION and STREAM."
   (let ((act (or action 'upgrade)))
     (cond
      ((eq act 'install)
       (package-installed-p pkg))
-     ((memq act '(repo-install reinstall))
+     ((eq act 'reinstall)
       nil)
+     ((eq act 'repo-install)
+      (when (package-installed-p pkg)
+        (when-let* ((recipe (elpaish-install--resolve-repository-recipe pkg))
+                    (cached (elpaish-install--read-installed-commit pkg))
+                    (clean-hash (elpaish-install--repo-clean-hash recipe)))
+          (let ((cached-stream (plist-get cached :stream)))
+            (and (equal (plist-get cached :commit) clean-hash)
+                 (or (null stream)
+                     (null cached-stream)
+                     (eq cached-stream stream)))))))
      (t
       (when (package-installed-p pkg)
         (let* ((inst-desc (and (boundp 'package-alist)
@@ -1457,8 +1549,12 @@ Inspects `package-alist' and `package-user-dir' using VERSION-STR if given."
                (inst-ver (and (package-desc-p inst-desc)
                               (package-desc-version inst-desc)))
                (arch-ver (and (package-desc-p arch-desc)
-                              (package-desc-version arch-desc))))
+                              (package-desc-version arch-desc)))
+               (arch-commit (elpaish-install--archive-commit arch-desc))
+               (cached-commit (plist-get (elpaish-install--read-installed-commit pkg) :commit)))
           (cond
+           ((and arch-commit cached-commit (equal arch-commit cached-commit))
+            t)
            ((and inst-ver arch-ver)
             (not (version-list-< inst-ver arch-ver)))
            ((and inst-ver
@@ -1678,13 +1774,14 @@ Ask for confirmation unless NOCONFIRM is non-nil."
             (stream (plist-get ctx :stream))
             (confirm (plist-get ctx :confirm))
             (cleanup (plist-get ctx :cleanup))
-            (workers (plist-get ctx :workers)))
+            (workers (plist-get ctx :workers))
+            (force (plist-get ctx :force)))
         (when (and (bound-and-true-p elpaish-install--active-cancel-handle)
                    (plist-get ctx :running))
           (elpaish-install-cancel))
         (elpaish-install--upgrade-run pkgs refresh sync delay callback action
                                       :stream stream :confirm confirm :cleanup cleanup
-                                      :workers workers)))
+                                      :workers workers :force force)))
     (user-error "No previous package operation context found to restart")))
 
 (defun elpaish-install-progress--package-at-point ()
@@ -2104,7 +2201,7 @@ and options plist.  CLEANUP-STATE is the stale package cleanup status."
         (setq elpaish-install--progress-last-active active-key)))
     (redisplay)))
 
-(cl-defun elpaish-install--upgrade-run (pkgs refresh sync delay callback &optional action &key stream confirm paused cleanup workers)
+(cl-defun elpaish-install--upgrade-run (pkgs refresh sync delay callback &optional action &key stream confirm paused cleanup workers force)
   "Upgrade or install PKGS, updating a progress buffer throughout the operation.
 REFRESH controls archive refresh, SYNC runs immediately, DELAY sets the
 pause between asynchronous steps, and CALLBACK receives the results.
@@ -2114,7 +2211,8 @@ intermediate confirmation prompts (default
 `elpaish-install-confirm-intermediate').
 PAUSED starts the operation in paused state when non-nil.
 CLEANUP is obsolete and ignored: stale package versions are always removed.
-WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
+WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds.
+FORCE rebuilds/reinstalls even when packages appear up to date."
   (ignore cleanup)
   (let* ((buffer (get-buffer-create "*ELPAish Upgrade Progress*"))
          (act (or action 'upgrade))
@@ -2294,7 +2392,7 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                   (list :pkgs pkgs :refresh refresh :sync sync :delay cur-delay
                         :callback callback :action act :stream stream
                         :confirm cur-confirm :paused cur-paused :cleanup cur-cleanup
-                        :workers cur-workers :initial-archives initial-archives
+                        :workers cur-workers :force force :initial-archives initial-archives
                         :start-time start-time :wall-time 0.0 :active-wall-time 0.0
                         :actual-time 0.0 :wait-time 0.0 :main-time 0.0
                         :sprite-time 0.0 :sprite-times nil :running t))
@@ -2343,7 +2441,8 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                (ver (elpaish-install--installed-version pkg))
                                (ts (elpaish-install--package-previous-timestamps pkg ver))
                                (arch-ver (elpaish-install--archive-version pkg))
-                               (utd (elpaish-install--package-up-to-date-p pkg act))
+                               (utd (and (not force)
+                                         (elpaish-install--package-up-to-date-p pkg act stream)))
                                (meta (append (list :up-to-date (and utd t)
                                                    :work-item (not utd)
                                                    :target-version arch-ver)
@@ -2485,7 +2584,8 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                              (logx 'warn :msg (format "[elpaish] Skipping %s: no recipe found in repository" pkg-name)
                                                    :pkg pkg-name)
                                              (funcall finish-item (list :status :failed :pkg pkg :error "No recipe found in repository")))
-                                         (let* ((dispatch-t0 (float-time))
+                                         (let* ((clean-hash (elpaish-install--repo-clean-hash recipe))
+                                                (dispatch-t0 (float-time))
                                                 (fut (condition-case dispatch-err
                                                          (apply #'elpaish-async-build-package-in-sprite
                                                                 (or recipe pkg)
@@ -2518,34 +2618,9 @@ WORKERS overrides `elpaish-install-local-workers' for concurrent sprite builds."
                                                                                 (prev-ver (and prev-desc
                                                                                                (package-version-join (package-desc-version prev-desc)))))
                                                                            (unwind-protect
-                                                                               (progn
-                                                                                 (elpaish-install--verify-artifact artifact recipe)
-                                                                                 (let* ((built-desc (package-install-file artifact))
-                                                                                        (desc (or (seq-find
-                                                                                                   (lambda (candidate)
-                                                                                                     (equal (package-desc-version candidate)
-                                                                                                            (package-desc-version built-desc)))
-                                                                                                   (cdr (assq (package-desc-name built-desc) package-alist)))
-                                                                                                  built-desc))
-                                                                                        (new-ver (and desc (package-version-join (package-desc-version desc))))
-                                                                                        (status (if prev-ver :upgraded :installed))
-                                                                                        (res (list :status status
-                                                                                                   :pkg pkg
-                                                                                                   :from prev-ver
-                                                                                                   :to new-ver
-                                                                                                   :desc desc)))
-                                                                                   (when (and desc (fboundp 'package--reload-previously-loaded))
-                                                                                     (condition-case nil
-                                                                                         (package--reload-previously-loaded desc)
-                                                                                       (error nil)))
-                                                                                   (logx 'info :msg (format "[elpaish] Installed %s (%s)"
-                                                                                                            pkg-name (or new-ver ""))
-                                                                                         :pkg pkg-name :version new-ver)
-                                                                                   (elpaish-install--run-package-updated-hooks
-                                                                                    pkg-sym
-                                                                                    (if prev-ver 'upgraded 'installed)
-                                                                                    res)
-                                                                                   res))
+                                                                               (elpaish-install--install-built-artifact
+                                                                                pkg artifact recipe prev-ver clean-hash
+                                                                                (or stream 'snapshot) t)
                                                                              (when (and artifact (file-exists-p artifact))
                                                                                (let ((parent-dir (file-name-directory artifact)))
                                                                                  (if (and parent-dir (file-directory-p parent-dir)
@@ -3183,11 +3258,13 @@ artifacts from `package-user-dir' before installing."
     ;; Clean previous installations and signed artifacts from package-user-dir
     (elpaish-install-delete-package-artifacts pkg-name)
     ;; Build the package artifact
-    (let ((dest-file (elpaish-build-package recipe effective-stream)))
+    (let* ((clean-hash (elpaish-install--repo-clean-hash recipe))
+           (dest-file (elpaish-build-package recipe effective-stream)))
       (unless (and dest-file (file-exists-p dest-file))
         (error "Failed to build package artifact for %s" pkg-name))
       ;; Install the built package
-      (package-install-file dest-file)
+      (elpaish-install--install-built-artifact
+       pkg-sym dest-file recipe nil clean-hash effective-stream nil)
       (elpaish-install-schedule-quickstart-refresh)
       (logx 'info :msg (format "[elpaish] Successfully rebuilt and reinstalled %s from %s" pkg-name repo-dir)
             :pkg pkg-name :dir repo-dir)
