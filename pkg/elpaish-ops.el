@@ -73,18 +73,7 @@ Nil means the owner part of `elpaish-github-repo-slug'."
 
 ;;;; Status
 
-(defun elpaish-ops--local-repo (recipe)
-  "Return RECIPE's existing local checkout, or nil.  Never uses the network.
-`elpaish--resolve-repo-path' clones or fetches remote recipes, which is
-wrong for a status query."
-  (or (map-elt elpaish--resolved-repo-path-cache recipe)
-      (let ((target (elpaish-recipe-repository-path recipe)))
-        (if (and (stringp target)
-                 (not (elpaish--remote-url-p target))
-                 (file-directory-p (expand-file-name target)))
-            (expand-file-name target)
-          (let ((clone (expand-file-name (elpaish-recipe-name recipe) elpaish-work-dir)))
-            (and (file-exists-p (expand-file-name ".git" clone)) clone))))))
+(defalias 'elpaish-ops--local-repo #'elpaish--local-repo-path)
 
 (defun elpaish-ops--git-dir (repo)
   "Return the git directory of REPO (following a worktree's .git file), or nil."

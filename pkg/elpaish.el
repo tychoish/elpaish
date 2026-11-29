@@ -401,6 +401,22 @@ ROOT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
 Avoids redundant `git fetch'/clone operations when the same recipe's path
 is resolved more than once (its own preflight/build, plus as a sibling
 `load-path' entry for every other recipe's preflight check).")
+
+(defun elpaish--local-repo-path (recipe)
+  "Return RECIPE's existing local checkout, or nil.  Never uses the network.
+`elpaish--resolve-repo-path' clones or fetches remote recipes, which is
+unsuitable for status and up-to-date queries."
+  (when recipe
+    (or (map-elt elpaish--resolved-repo-path-cache recipe)
+        (let ((target (elpaish-recipe-repository-path recipe)))
+          (if (and (stringp target)
+                   (not (elpaish--remote-url-p target))
+                   (file-directory-p (expand-file-name target)))
+              (expand-file-name target)
+            (when (and (boundp 'elpaish-work-dir) (stringp elpaish-work-dir))
+              (let ((clone (expand-file-name (elpaish-recipe-name recipe) elpaish-work-dir)))
+                (and (file-exists-p (expand-file-name ".git" clone)) clone))))))))
+
 (defun elpaish--resolve-repo-path (recipe)
   "Return working directory for RECIPE, cloning or fetching if remote Git URL."
   (or (map-elt elpaish--resolved-repo-path-cache recipe)
@@ -460,7 +476,7 @@ Return list of non-empty output lines on success, or nil on failure."
 
 (defun elpaish--current-hash (repo-dir &optional source-dir-rel)
   "Get current HEAD hash in REPO-DIR, optionally scoped to SOURCE-DIR-REL."
-  (or (if (and source-dir-rel (file-directory-p (expand-file-name ".git" repo-dir)))
+  (or (if (and source-dir-rel (file-exists-p (expand-file-name ".git" repo-dir)))
           (elpaish--git-string repo-dir "log" "-1" "--format=%H" "--" source-dir-rel)
         (elpaish--git-string repo-dir "rev-parse" "HEAD"))
       "uncommitted"))
