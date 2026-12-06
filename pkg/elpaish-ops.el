@@ -269,7 +269,9 @@ with :status (\"ok\", \"partial_error\" or \"error\"), :stream, :rebuilt
             (push err errors)
           (push name rebuilt))))
      (behind-only
-      (dolist (entry (seq-filter (lambda (e) (elpaish-ops--behind-p (nth 3 e)))
+      (dolist (entry (seq-filter (lambda (e)
+                                   (and (not (elpaish-recipe-disabled (car e)))
+                                        (elpaish-ops--behind-p (nth 3 e))))
                                  (elpaish-ops-status-entries)))
         (let* ((recipe (car entry))
                (recipe-name (elpaish-recipe-name recipe)))
@@ -285,7 +287,10 @@ with :status (\"ok\", \"partial_error\" or \"error\"), :stream, :rebuilt
       (if-let* ((err (elpaish-ops--condition-case-error
                       "all" (lambda () (elpaish-build-all stream-sym)))))
           (push err errors)
-        (setq rebuilt (nreverse (sort (hash-table-keys elpaish-registry) #'string<))))))
+        (setq rebuilt (nreverse (sort (mapcar #'elpaish-recipe-name
+                                              (seq-remove #'elpaish-recipe-disabled
+                                                          (hash-table-values elpaish-registry)))
+                                      #'string<))))))
     (let ((rebuilt (nreverse rebuilt))
           (errors (nreverse errors)))
       (list :status (cond ((and errors (null rebuilt)) "error")

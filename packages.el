@@ -6,14 +6,15 @@
 (require 'elpaish)
 (require 'elpaish-recipes)
 
-;; (elpaish-register-package
-;;  'degen
-;;  (elpaish-recipe-path "degen.el" "https://github.com/tychoish/degen.el.git")
-;;  :branch "main"
-;;  :test-dir "test"
-;;  :summary "Configuration and bootstrapping"
-;;  :url "https://github.com/tychoish/degen.el"
-;;  :keywords '("convenience" "initialization"))
+(elpaish-register-package
+ 'degen
+ (elpaish-recipe-path "degen.el" "https://github.com/tychoish/degen.el.git")
+ :branch "main"
+ :test-dir "test"
+ :disabled t
+ :summary "Configuration and bootstrapping"
+ :url "https://github.com/tychoish/degen.el"
+ :keywords '("convenience" "initialization"))
 
 (elpaish-register-package
  'cmdr
@@ -447,6 +448,7 @@
  (elpaish-recipe-path "stax.el" "https://github.com/tychoish/stax.el.git")
  :branch "main"
  :test-dir "test"
+ :disabled t
  :requires '(annotated-completing-read alert compat transient hitl mcpkit)
  :summary "Curated working contexts and reminders"
  :url "https://github.com/tychoish/stax.el"

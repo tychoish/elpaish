@@ -141,7 +141,8 @@ RELATIVE-PREFIX is prepended to relative links (e.g. \"../\" for stream pages)."
 
 (defun elpaish-website--package-rows (recipe stream target-dir)
   "Return list of `tr' dom nodes (main and detail rows) for RECIPE on STREAM."
-  (unless (elpaish-recipe-disabled-for-stream-p recipe stream)
+  (unless (or (elpaish-recipe-disabled recipe)
+              (elpaish-recipe-disabled-for-stream-p recipe stream))
     (when-let* ((ver-str (elpaish-recipe-version-for-stream recipe stream)))
       (let* ((name (elpaish-recipe-name recipe))
              (summary (or (elpaish-recipe-summary recipe) "No description"))
@@ -237,7 +238,9 @@ TITLE overrides the default page title derived from STREAM."
          (target-dir (or output-dir (elpaish-stream-dir effective-stream)))
          (page-title (or title (format "ELPAish Repository — (%s)"
                                         (elpaish-website--stream-label effective-stream))))
-         (sorted-recipes (sort (seq-remove #'elpaish-recipe-hidden
+         (sorted-recipes (sort (seq-remove (lambda (r)
+                                             (or (elpaish-recipe-hidden r)
+                                                 (elpaish-recipe-disabled r)))
                                            (hash-table-values elpaish-registry))
                                (lambda (a b) (string< (elpaish-recipe-name a) (elpaish-recipe-name b)))))
          (rows (apply #'append

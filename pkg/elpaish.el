@@ -153,6 +153,7 @@ or `elpaish-staging' (pre-release tags and git describe)."
   (info-files nil :type (choice null boolean string list) :documentation "Opt-in documentation file or list of files for Info manual generation.")
   (info-skip nil :type boolean :documentation "When non-nil, skip generation of Info manual for this package.")
   (disabled-streams nil :type list :documentation "List of stream symbols where this package is suppressed/disabled.")
+  (disabled nil :type boolean :documentation "Non-nil to exclude from archive builds while keeping local installs.")
   (hidden nil :type boolean :documentation "Non-nil to omit this package from website catalogs.")
   (external-p nil :type boolean :documentation "Non-nil if package is externally maintained.")
   (fork-p nil :type boolean :documentation "Non-nil if package is a maintained fork.")
@@ -219,6 +220,7 @@ publishing an incomplete archive.")
                                     info-docs
                                     info-manual
                                     info-manuals
+                                    disabled
                                     hidden
                                     external
                                     external-p
@@ -255,6 +257,8 @@ INFO-SKIP is a boolean; when non-nil, suppresses Info manual generation
 for this package.
 DISABLED-STREAMS (or SUPPRESS-STREAMS) is a list of suppressed stream
 symbols.
+DISABLED omits the package from archive publication and website catalogs
+while still allowing local installs from its registered checkout.
 HIDDEN omits the package from website catalogs without disabling publication.
 DOC (or DOCS-URL) is an optional URL or path to documentation.
 ORG-FILES (or INCLUDE-ORG) controls org docs inclusion
@@ -316,6 +320,7 @@ SUMMARY, URL, KEYWORDS, and REQUIRES provide package metadata."
                   :preflight-skip preflight-skip
                   :info-skip (and info-skip t)
                   :info-files resolved-info-files
+                  :disabled (and disabled t)
                   :hidden (and hidden t)
                   :external-p (and (or is-mirror is-fork (not (eq effective-origin 'tychoish))) t)
                   :fork-p is-fork
@@ -436,11 +441,11 @@ unsuitable for status and up-to-date queries."
              (pkg-dir (expand-file-name name elpaish-work-dir)))
         (make-directory elpaish-work-dir t)
         (if (file-exists-p (expand-file-name ".git" pkg-dir))
-            (let ((default-directory pkg-dir))
-              (call-process "git" nil nil nil "fetch" "--tags" "--force" "origin")
-              (call-process "git" nil nil nil "checkout" branch)
-              (call-process "git" nil nil nil "reset" "--hard" (concat "origin/" branch)))
-          (call-process "git" nil nil nil "clone" "--branch" branch repo-target pkg-dir))
+            (progn
+              (elpaish--git-run pkg-dir "fetch" "--tags" "--force" "origin")
+              (elpaish--git-run pkg-dir "checkout" branch)
+              (elpaish--git-run pkg-dir "reset" "--hard" (concat "origin/" branch)))
+          (elpaish--git-run elpaish-work-dir "clone" "--branch" branch repo-target pkg-dir))
         pkg-dir))))
 
 (defun elpaish--recipe-source-dir-relative (recipe)
@@ -456,6 +461,16 @@ unsuitable for status and up-to-date queries."
     (if rel
         (expand-file-name rel repo-dir)
       repo-dir)))
+
+(defun elpaish--git-run (dir &rest args)
+  "Run git ARGS in DIR, signaling an error with output on non-zero exit."
+  (let ((default-directory (file-name-as-directory (expand-file-name dir))))
+    (with-temp-buffer
+      (let ((exit (apply #'call-process "git" nil (list t t) nil args)))
+        (unless (and (numberp exit) (zerop exit))
+          (error "git %s failed (exit %s) in %s: %s"
+                 (string-join args " ") exit default-directory
+                 (string-trim (buffer-string))))))))
 
 (defun elpaish--git-string (dir &rest args)
   "Execute Git command ARGS in DIR silently into a temporary buffer.
@@ -625,6 +640,8 @@ point when two recipes are registered against the same directory."
                       ;; drop its main file from the build.
                       (when (and (not (equal (elpaish-recipe-name other)
                                              (elpaish-recipe-name recipe)))
+                                 (or (not (elpaish-recipe-disabled other))
+                                     (elpaish--local-repo-path other))
                                  (equal (elpaish--recipe-source-path other) own-path))
                         (let ((oname (elpaish-recipe-name other)))
                           (if (string-suffix-p ".el" oname) oname (concat oname ".el")))))
@@ -990,7 +1007,10 @@ Returns t if checks pass, nil if quarantined."
                   :pkg (elpaish-recipe-name recipe) :invalid-deps invalid-deps)
             nil)
         (dolist (r (hash-table-values elpaish-registry))
-          (elpaish-install-ensure-package-dependencies r))
+          (when (or (equal (elpaish-recipe-name r) (elpaish-recipe-name recipe))
+                    (not (elpaish-recipe-disabled r))
+                    (elpaish--local-repo-path r))
+            (elpaish-install-ensure-package-dependencies r)))
         (unless (featurep 'elpaish-check)
           (require 'elpaish-check nil t))
         (if (fboundp 'elpaish-check-package)
@@ -999,8 +1019,10 @@ Returns t if checks pass, nil if quarantined."
                    (main-file (if (string-suffix-p ".el" name) name (concat name ".el")))
                    (sibling-dirs (thread-last (hash-table-values elpaish-registry)
                                    (seq-remove (lambda (r)
-                                                 (equal (elpaish-recipe-name r)
-                                                        (elpaish-recipe-name recipe))))
+                                                 (or (equal (elpaish-recipe-name r)
+                                                            (elpaish-recipe-name recipe))
+                                                     (and (elpaish-recipe-disabled r)
+                                                          (not (elpaish--local-repo-path r))))))
                                    (seq-map #'elpaish--recipe-source-path)))
                    (elpa-dirs (when (and (boundp 'package-user-dir)
                                          package-user-dir
@@ -1528,7 +1550,8 @@ OUTPUT-DIRECTORY-PATH defaults to stream destination directory."
           (delq nil
                 (mapcar
                  (lambda (recipe)
-                   (unless (elpaish-recipe-disabled-for-stream-p recipe effective-stream)
+                   (unless (or (elpaish-recipe-disabled recipe)
+                               (elpaish-recipe-disabled-for-stream-p recipe effective-stream))
                      (when-let* ((ver-str (elpaish-recipe-version-for-stream recipe effective-stream)))
                        (let* ((name (intern (elpaish-recipe-name recipe)))
                               (ver (version-to-list ver-str))
@@ -1575,13 +1598,15 @@ OUTPUT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
                     (list (elpaish-canonical-stream effective-mode))))
          (server-was-running (elpaish-server-running-p))
          (preview-port (and server-was-running (elpaish--server-port elpaish-server-process)))
-         (elpaish--quarantined-packages nil))
+         (elpaish--quarantined-packages nil)
+         (build-errors nil))
     (elpaish-with-build-buffer (format "Build All (%s)" effective-mode)
       (make-directory target-root t)
       (dolist (stream streams)
         (let* ((stream-dir (elpaish-stream-dir stream target-root))
-               (recipes (sort (hash-table-values elpaish-registry)
-                              (lambda (a b) (string< (elpaish-recipe-name a) (elpaish-recipe-name b))))))
+               (recipes (seq-remove #'elpaish-recipe-disabled
+                                    (sort (hash-table-values elpaish-registry)
+                                          (lambda (a b) (string< (elpaish-recipe-name a) (elpaish-recipe-name b)))))))
           (make-directory stream-dir t)
           (let ((results (elpaish-async-mapcar
                           (lambda (recipe)
@@ -1595,19 +1620,21 @@ OUTPUT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
               (cond
                ((elpaish-async-error-p res)
                 (let* ((err (plist-get res :error))
+                       (msg (error-message-string err))
                        (pkg (or (plist-get res :package)
                                 (let ((tgt (plist-get res :target)))
                                   (if (stringp tgt) tgt (format "%s" tgt)))
                                 "unknown")))
-                  (push pkg elpaish--quarantined-packages)
-                  (logx 'error :msg (format "Package %s failed to build: %s" pkg (error-message-string err))
-                        :pkg pkg :error (error-message-string err))))
+                  (push (cons pkg msg) build-errors)
+                  (logx 'error :msg (format "Package %s failed to build: %s" pkg msg)
+                        :pkg pkg :error msg)))
                ((and (consp res) (elpaish-async-error-p (cdr res)))
-                (let ((pkg (car res))
-                      (err (plist-get (cdr res) :error)))
-                  (push pkg elpaish--quarantined-packages)
-                  (logx 'error :msg (format "Package %s failed to build: %s" pkg (error-message-string err))
-                        :pkg pkg :error (error-message-string err)))))))
+                (let* ((pkg (car res))
+                       (err (plist-get (cdr res) :error))
+                       (msg (error-message-string err)))
+                  (push (cons pkg msg) build-errors)
+                  (logx 'error :msg (format "Package %s failed to build: %s" pkg msg)
+                        :pkg pkg :error msg))))))
           (elpaish-generate-archive-contents stream stream-dir)
           (elpaish-generate-stream-index stream stream-dir)))
 
@@ -1629,6 +1656,16 @@ OUTPUT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
       (when (and (eq major-mode 'elpaish-status-mode)
                  (not (get-buffer "*elpaish-status*")))
         (elpaish-status-refresh))
+      ;; Surface build errors separately from preflight quarantines so callers
+      ;; (including CI) see the underlying failure instead of a false
+      ;; preflight quarantine message.
+      (when build-errors
+        (let* ((uniq (seq-uniq (nreverse build-errors)
+                               (lambda (a b) (equal (car a) (car b)))))
+               (summary (mapconcat (lambda (e) (format "%s (%s)" (car e) (cdr e)))
+                                   uniq ", ")))
+          (error "ELPAish build failed for %d package(s): %s"
+                 (length uniq) summary)))
       ;; Preflight quarantines are otherwise silent: the archive still builds
       ;; and this function still returns normally, so a caller that only
       ;; checks for an unhandled error (e.g. the CI batch runner) would see a

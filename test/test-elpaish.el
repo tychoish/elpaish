@@ -1073,6 +1073,65 @@ source's last commit time rather than the time of the build."
        (should (elpaish-build-package recipe 'snapshot))
        ;; Build stable should be skipped
        (should-not (elpaish-build-package recipe 'stable))))))
+
+(ert-deftest elpaish-test-disabled-recipe-skips-archive-but-allows-local-build ()
+  "Test `:disabled t' omits archive publication while keeping local builds."
+  (elpaish-test-with-temp-env
+   (let ((active-dir (expand-file-name "active-pkg" temp-dir))
+         (disabled-dir (expand-file-name "disabled-local-pkg" temp-dir)))
+     (elpaish-test-create-dummy-pkg active-dir "active-pkg" "1.0.0" "Active Package")
+     (elpaish-test-create-dummy-pkg disabled-dir "disabled-local-pkg" "1.0.0" "Disabled Local")
+     (elpaish-register-package 'active-pkg active-dir)
+     (elpaish-register-package 'disabled-local-pkg disabled-dir :disabled t)
+     (elpaish-register-package 'disabled-remote-pkg "https://invalid.example.invalid/missing.git"
+                               :disabled t)
+     ;; Archive build omits both disabled packages (never cloning disabled-remote-pkg).
+     (elpaish-build-all 'snapshot)
+     (let* ((snap-dir (elpaish-stream-dir 'snapshot))
+            (ac (elpaish-read-archive-contents snap-dir))
+            (html (with-temp-buffer
+                    (insert-file-contents (expand-file-name "index.html" snap-dir))
+                    (buffer-string))))
+       (should (gethash "active-pkg" ac))
+       (should-not (gethash "disabled-local-pkg" ac))
+       (should-not (gethash "disabled-remote-pkg" ac))
+       (should (string-match-p "active-pkg" html))
+       (should-not (string-match-p "disabled-local-pkg" html)))
+     ;; Direct single-package build (used by local install) still succeeds.
+     (let* ((rec (gethash "disabled-local-pkg" elpaish-registry))
+            (artifact (elpaish-build-package rec 'snapshot)))
+       (should artifact)
+       (should (file-exists-p artifact))))))
+
+(ert-deftest elpaish-test-resolve-repo-path-errors-on-git-clone-failure ()
+  "Test `elpaish--resolve-repo-path' signals an error when git clone fails."
+  (elpaish-test-with-temp-env
+   (elpaish-register-package 'broken-remote "https://invalid.example.invalid/missing.git")
+   (let ((rec (gethash "broken-remote" elpaish-registry)))
+     (cl-letf (((symbol-function 'call-process)
+                (lambda (_prog _in dest _disp &rest _args)
+                  (when (and (consp dest) (car dest))
+                    (insert "fatal: repository not found\n"))
+                  128)))
+       (let ((err (should-error (elpaish--resolve-repo-path rec) :type 'error)))
+         (should (string-match-p "git clone" (error-message-string err)))
+         (should (string-match-p "repository not found" (error-message-string err))))))))
+
+(ert-deftest elpaish-test-build-all-reports-build-errors-distinct-from-preflight ()
+  "Test `elpaish-build-all' distinguishes build errors from preflight quarantines."
+  (elpaish-test-with-temp-env
+   (let ((pkg-dir (expand-file-name "err-pkg" temp-dir))
+         (elpaish-run-preflight nil))
+     (elpaish-test-create-dummy-pkg pkg-dir "err-pkg" "1.0.0" "Error Pkg")
+     (elpaish-register-package 'err-pkg pkg-dir)
+     (cl-letf (((symbol-function 'elpaish-build-package)
+                (lambda (&rest _) (error "boom"))))
+       (let ((err (should-error (elpaish-build-all 'snapshot) :type 'error)))
+         (should (string-match-p "ELPAish build failed for 1 package(s)"
+                                 (error-message-string err)))
+         (should (string-match-p "boom" (error-message-string err)))
+         (should-not (string-match-p "during preflight"
+                                     (error-message-string err))))))))
 (ert-deftest elpaish-test-bundle-readme-and-license ()
   "Test that README and LICENSE files are bundled into packages."
   (elpaish-test-with-temp-env
