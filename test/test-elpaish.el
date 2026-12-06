@@ -1059,6 +1059,30 @@ source's last commit time rather than the time of the build."
    (should (equal (elpaish-check-recipe-dependencies 'bad-dep-pkg)
                   '(unregistered-fake-dependency-xyz)))))
 
+(ert-deftest elpaish-test-check-recipe-dependencies-skips-disabled-remote-clone ()
+  "Test `elpaish-check-recipe-dependencies' does not clone disabled remotes."
+  (elpaish-test-with-temp-env
+   (let ((disabled-local (expand-file-name "disabled-local" temp-dir)))
+     (elpaish-test-create-dummy-pkg
+      disabled-local "disabled-local" "1.0.0" "Disabled Local"
+      '((unregistered-fake-dependency-xyz "1.0")))
+     (elpaish-register-package 'disabled-remote "https://invalid.example.invalid/missing.git"
+                               :disabled t)
+     (elpaish-register-package 'disabled-bad-dep "https://invalid.example.invalid/missing2.git"
+                               :disabled t
+                               :requires '(unregistered-fake-dependency-xyz))
+     (elpaish-register-package 'disabled-local disabled-local :disabled t)
+     (cl-letf (((symbol-function 'elpaish--resolve-repo-path)
+                (lambda (rec)
+                  (if (equal (elpaish-recipe-name rec) "disabled-local")
+                      disabled-local
+                    (error "Unexpected remote clone for %s" (elpaish-recipe-name rec))))))
+       (should-not (elpaish-check-recipe-dependencies 'disabled-remote))
+       (should (equal (elpaish-check-recipe-dependencies 'disabled-bad-dep)
+                      '(unregistered-fake-dependency-xyz)))
+       (should (equal (elpaish-check-recipe-dependencies 'disabled-local)
+                      '(unregistered-fake-dependency-xyz)))))))
+
 (ert-deftest elpaish-test-disabled-streams ()
   "Test suppressing/disabling package builds on specific release streams."
   (elpaish-test-with-temp-env
@@ -2166,6 +2190,33 @@ source's last commit time rather than the time of the build."
                ((symbol-function 'package-initialize) #'ignore))
        (elpaish-install-ensure-package-dependencies pkg-file)
        (should (equal installed-log '(file-dep)))))))
+
+(ert-deftest elpaish-test-ensure-package-dependencies-skips-disabled-without-local-checkout ()
+  "Test `elpaish-install-ensure-package-dependencies' skips uncloned disabled recipes."
+  (elpaish-test-with-temp-env
+   (let ((installed-log nil)
+         (local-dir (expand-file-name "disabled-local-deps" temp-dir)))
+     (elpaish-test-create-dummy-pkg
+      local-dir "disabled-local-deps" "1.0.0" "Disabled Local"
+      '((local-dep "1.0")))
+     (elpaish-register-package 'disabled-remote "https://invalid.example.invalid/missing.git"
+                               :disabled t)
+     (elpaish-register-package 'disabled-local-deps local-dir :disabled t)
+     (let ((remote-rec (gethash "disabled-remote" elpaish-registry))
+           (local-rec (gethash "disabled-local-deps" elpaish-registry)))
+       (cl-letf (((symbol-function 'elpaish--resolve-repo-path)
+                  (lambda (rec)
+                    (if (equal (elpaish-recipe-name rec) "disabled-local-deps")
+                        local-dir
+                      (error "Unexpected remote clone for %s" (elpaish-recipe-name rec)))))
+                 ((symbol-function 'package-installed-p) (lambda (_) nil))
+                 ((symbol-function 'package-install) (lambda (p) (push p installed-log)))
+                 ((symbol-function 'package-refresh-contents) #'ignore)
+                 ((symbol-function 'package-initialize) #'ignore))
+         (elpaish-install-ensure-package-dependencies remote-rec)
+         (should (null installed-log))
+         (elpaish-install-ensure-package-dependencies local-rec)
+         (should (equal installed-log '(local-dep))))))))
 
 (ert-deftest elpaish-test-install-feedback-hooks ()
   "Test `elpaish-install-package-updated-functions' and finished hooks."

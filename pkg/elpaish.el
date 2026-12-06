@@ -936,9 +936,11 @@ Returns a list of invalid dependency symbols, or nil if all are valid."
          (reqs (when recipe-obj
                  (append (when (fboundp 'elpaish-recipe-requires)
                            (elpaish-recipe-requires recipe-obj))
-                         (when-let* ((repo-dir (and (fboundp 'elpaish--recipe-source-path)
-                                                    (file-directory-p (elpaish--recipe-source-path recipe-obj))
-                                                    (elpaish--recipe-source-path recipe-obj)))
+                         (when-let* (((or (not (elpaish-recipe-disabled recipe-obj))
+                                          (elpaish--local-repo-path recipe-obj)))
+                                     (repo-dir (and (fboundp 'elpaish--recipe-source-path)
+                                                    (let ((dir (elpaish--recipe-source-path recipe-obj)))
+                                                      (and (file-directory-p dir) dir))))
                                      (name (elpaish-recipe-name recipe-obj))
                                      (main-file (expand-file-name
                                                  (if (string-suffix-p ".el" name) name (concat name ".el"))

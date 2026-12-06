@@ -22,6 +22,7 @@
 (declare-function elpaish-recipe-name "elpaish" (recipe))
 (declare-function elpaish-recipe-files "elpaish" (recipe))
 (declare-function elpaish-recipe-requires "elpaish" (recipe))
+(declare-function elpaish-recipe-disabled "elpaish" (recipe))
 (declare-function elpaish-recipe-summary "elpaish" (recipe))
 (declare-function copy-elpaish-recipe "elpaish" (recipe))
 (declare-function elpaish-recipe-name-from-url "elpaish-recipes" (url))
@@ -339,50 +340,55 @@ and invokes `package-install' for any uninstalled dependency."
     (package-initialize))
   (let* ((recipe (if (and (fboundp 'elpaish-recipe-p) (elpaish-recipe-p dir-or-recipe))
                      dir-or-recipe
-                   nil))
-         (reqs (cond
-                ((and recipe (elpaish-recipe-requires recipe))
-                 (elpaish-recipe-requires recipe))
-                (t
-                 (let* ((is-file (and (stringp dir-or-recipe) (file-regular-p dir-or-recipe)))
-                        (source-dir (if recipe
-                                        (elpaish--recipe-source-path recipe)
-                                      (if is-file
-                                          (file-name-directory (expand-file-name dir-or-recipe))
-                                        (file-name-as-directory (expand-file-name dir-or-recipe)))))
-                        (name (if recipe
-                                  (elpaish-recipe-name recipe)
-                                (if is-file
-                                    (file-name-base dir-or-recipe)
-                                  (file-name-nondirectory (directory-file-name source-dir)))))
-                        (main-file (if is-file
-                                       (expand-file-name dir-or-recipe)
-                                     (expand-file-name (format "%s.el" name) source-dir))))
-                   (elpaish-install--extract-header-requires main-file))))))
-    (when reqs
-      (let ((missing nil))
-        (dolist (req reqs)
-          (let ((dep-pkg (if (consp req) (car req) req)))
-            (unless (or (eq dep-pkg 'emacs)
-                        (package-installed-p dep-pkg)
-                        ;; Skip packages that are part of the local ELPAish repository
-                        (and (boundp 'elpaish-registry)
-                             (hash-table-p elpaish-registry)
-                             (gethash (symbol-name dep-pkg) elpaish-registry)))
-              (push dep-pkg missing))))
-        (when missing
-          (logx 'info :msg (format "Refreshing package archive contents to install missing dependencies: %S" missing)
-                :missing missing)
-          (package-refresh-contents)
-          (dolist (dep-pkg missing)
-            (logx 'info :msg (format "Installing missing package dependency: %s" dep-pkg)
-                  :pkg dep-pkg)
-            (condition-case err
-                (package-install dep-pkg)
-              (error
-               (logx 'warn :msg (format "Warning: Failed to install package dependency %s: %s"
-                                        dep-pkg (error-message-string err))
-                     :pkg dep-pkg :error (error-message-string err))))))))))
+                   nil)))
+    (unless (and recipe
+                 (fboundp 'elpaish-recipe-disabled)
+                 (elpaish-recipe-disabled recipe)
+                 (not (and (fboundp 'elpaish--local-repo-path)
+                           (elpaish--local-repo-path recipe))))
+      (let ((reqs (cond
+                   ((and recipe (elpaish-recipe-requires recipe))
+                    (elpaish-recipe-requires recipe))
+                   (t
+                    (let* ((is-file (and (stringp dir-or-recipe) (file-regular-p dir-or-recipe)))
+                           (source-dir (if recipe
+                                           (elpaish--recipe-source-path recipe)
+                                         (if is-file
+                                             (file-name-directory (expand-file-name dir-or-recipe))
+                                           (file-name-as-directory (expand-file-name dir-or-recipe)))))
+                           (name (if recipe
+                                     (elpaish-recipe-name recipe)
+                                   (if is-file
+                                       (file-name-base dir-or-recipe)
+                                     (file-name-nondirectory (directory-file-name source-dir)))))
+                           (main-file (if is-file
+                                          (expand-file-name dir-or-recipe)
+                                        (expand-file-name (format "%s.el" name) source-dir))))
+                      (elpaish-install--extract-header-requires main-file))))))
+        (when reqs
+          (let ((missing nil))
+            (dolist (req reqs)
+              (let ((dep-pkg (if (consp req) (car req) req)))
+                (unless (or (eq dep-pkg 'emacs)
+                            (package-installed-p dep-pkg)
+                            ;; Skip packages that are part of the local ELPAish repository
+                            (and (boundp 'elpaish-registry)
+                                 (hash-table-p elpaish-registry)
+                                 (gethash (symbol-name dep-pkg) elpaish-registry)))
+                  (push dep-pkg missing))))
+            (when missing
+              (logx 'info :msg (format "Refreshing package archive contents to install missing dependencies: %S" missing)
+                    :missing missing)
+              (package-refresh-contents)
+              (dolist (dep-pkg missing)
+                (logx 'info :msg (format "Installing missing package dependency: %s" dep-pkg)
+                      :pkg dep-pkg)
+                (condition-case err
+                    (package-install dep-pkg)
+                  (error
+                   (logx 'warn :msg (format "Warning: Failed to install package dependency %s: %s"
+                                            dep-pkg (error-message-string err))
+                         :pkg dep-pkg :error (error-message-string err))))))))))))
 
 (defun elpaish-install--resolve-repository-recipe (pkg)
   "Return `elpaish-recipe' for PKG (symbol or string) from `elpaish-registry'."
