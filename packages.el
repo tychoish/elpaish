@@ -442,5 +442,15 @@
  :url "https://github.com/tychoish/mailx"
  :keywords '("mail" "convenience" "tools"))
 
+(elpaish-register-package
+ 'stax
+ (elpaish-recipe-path "stax.el" "https://github.com/tychoish/stax.el.git")
+ :branch "main"
+ :test-dir "test"
+ :requires '(annotated-completing-read alert compat transient hitl mcpkit)
+ :summary "Curated working contexts and reminders"
+ :url "https://github.com/tychoish/stax.el"
+ :keywords '("tools" "convenience"))
+
 (provide 'packages)
 ;;; packages.el ends here
