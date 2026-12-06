@@ -323,19 +323,26 @@ regardless, so a consumer without the key installed would fail here."
                            consumer-home archive-url))
                   (output-buf (generate-new-buffer " *preview-sub-output*"))
                   (process-environment (cons (concat "HOME=" consumer-home) process-environment))
+                  (finished nil)
                   (proc (make-process
                          :name "elpaish-integ-consumer"
                          :buffer output-buf
-                         :command (list "emacs" "-Q" "--batch" "--eval" sub-code)))
+                         :connection-type 'pipe
+                         :command (list "emacs" "-Q" "--batch" "--eval" sub-code)
+                         :sentinel (lambda (p _event)
+                                     (unless (process-live-p p)
+                                       (setq finished t)))))
                   (deadline (+ (float-time) 15)))
-             (while (and (process-live-p proc) (< (float-time) deadline))
+             (while (and (not finished) (< (float-time) deadline))
                (accept-process-output nil 0.05))
              (when (process-live-p proc)
                (delete-process proc))
+             (while (accept-process-output proc 0.05))
              (let ((output-str (with-current-buffer output-buf (buffer-string))))
                (kill-buffer output-buf)
-               (should (equal (process-exit-status proc) 0))
-               (should (string-match-p "PREVIEW_SERVER_CONSUMER_SUCCESS" output-str))))
+               (ert-info ((format "Preview consumer subprocess output:\n%s" output-str))
+                 (should (equal (process-exit-status proc) 0))
+                 (should (string-match-p "PREVIEW_SERVER_CONSUMER_SUCCESS" output-str)))))
          (elpaish-stop-server))))))
 
 (defun elpaish-run-integration-tests-suite ()
