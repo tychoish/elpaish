@@ -448,7 +448,6 @@
  (elpaish-recipe-path "stax.el" "https://github.com/tychoish/stax.el.git")
  :branch "main"
  :test-dir "test"
- :disabled t
  :requires '(annotated-completing-read alert compat transient hitl mcpkit)
  :summary "Curated working contexts and reminders"
  :url "https://github.com/tychoish/stax.el"
