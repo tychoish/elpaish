@@ -36,6 +36,15 @@
  :keywords '("convenience" "completion" "matching"))
 
 (elpaish-register-package
+ 'dashux
+ (elpaish-recipe-path "https://github.com/tychoish/dashux.el.git")
+ :branch "main"
+ :test-dir "test"
+ :summary "Composable dashboard filters and persistent views"
+ :url "https://github.com/tychoish/dashux.el"
+ :keywords '("convenience" "tools"))
+
+(elpaish-register-package
  'hitl
  (elpaish-recipe-path "https://github.com/tychoish/hitl.git")
  :branch "main"
