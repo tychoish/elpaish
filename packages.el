@@ -410,17 +410,6 @@
  :keywords '("convenience" "faces" "mode-line"))
 
 (elpaish-register-package
- 'daemons-dash
- (elpaish-recipe-path "https://github.com/tychoish/daemons-dash.git")
- :branch "main"
- :test-dir "test"
- :preflight-skip '(package-lint checkdoc)
- :requires '(transient sprite yaml)
- :summary "Unified system service and daemon management dashboard"
- :url "https://github.com/tychoish/daemons-dash"
- :keywords '("convenience" "processes" "services" "systemd" "docker"))
-
-(elpaish-register-package
  'telegax
  (elpaish-recipe-path "https://github.com/tychoish/telegax.git")
  :branch "main"
