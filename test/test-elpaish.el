@@ -2558,5 +2558,167 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
              (should (eq (plist-get res :status) :ok))
              (should (elpaish-recipe-p worker-seen-sib)))))))))
 
+(ert-deftest elpaish-test-eaf-stream-canonical-and-strategy ()
+  "Test registered opt-in `eaf' stream resolution and strategy lookup."
+  (should (memq 'eaf (elpaish-streams)))
+  (should (eq (elpaish-canonical-stream 'eaf) 'eaf))
+  (should (eq (elpaish-canonical-stream 'elpaish-eaf) 'eaf))
+  (should (eq (elpaish-stream-strategy 'eaf) 'snapshot))
+  (should-not (elpaish-stream-default-member-p 'eaf))
+  (should (elpaish-stream-default-member-p 'snapshot))
+  (should (eq (elpaish-canonical-stream 'some-unknown-symbol) 'snapshot)))
+
+(ert-deftest elpaish-test-eaf-stream-isolation ()
+  "Test that `:streams' isolates `eaf' packages from default feeds."
+  (elpaish-test-with-temp-env
+   (let ((std-dir (expand-file-name "std-pkg" temp-dir))
+         (eaf-dir (expand-file-name "eaf-pkg" temp-dir)))
+     (elpaish-test-create-dummy-pkg std-dir "std-pkg" "1.0.0" "Standard Pkg")
+     (elpaish-test-create-dummy-pkg eaf-dir "eaf-pkg" "1.0.0" "EAF Pkg")
+     (let ((std-rec (elpaish-register-package 'std-pkg std-dir :preflight-skip t))
+           (eaf-rec (elpaish-register-package 'eaf-pkg eaf-dir
+                                              :streams '(eaf) :preflight-skip t)))
+       (should (elpaish-recipe-allowed-in-stream-p std-rec 'snapshot))
+       (should-not (elpaish-recipe-allowed-in-stream-p std-rec 'eaf))
+       (should (elpaish-recipe-allowed-in-stream-p eaf-rec 'eaf))
+       (should-not (elpaish-recipe-allowed-in-stream-p eaf-rec 'snapshot))
+       (elpaish-build-all 'all elpaish-output-dir)
+       (should (elpaish-recipe-version-for-stream eaf-rec 'eaf))
+       (should-not (elpaish-recipe-version-for-stream eaf-rec 'snapshot))
+       (let ((read-archive
+              (lambda (stream)
+                (with-temp-buffer
+                  (insert-file-contents
+                   (expand-file-name "archive-contents"
+                                     (elpaish-stream-dir stream elpaish-output-dir)))
+                  (read (current-buffer))))))
+         (let ((snap (cdr (funcall read-archive 'snapshot)))
+               (staging (cdr (funcall read-archive 'staging)))
+               (eaf (cdr (funcall read-archive 'eaf))))
+           (should (assq 'std-pkg snap))
+           (should-not (assq 'eaf-pkg snap))
+           (should (assq 'std-pkg staging))
+           (should-not (assq 'eaf-pkg staging))
+           (should (assq 'eaf-pkg eaf))
+           (should-not (assq 'std-pkg eaf))))))))
+
+(ert-deftest elpaish-test-collect-recursive-asset-trees ()
+  "Test recursive directory collection and asset exclusions in tarballs."
+  (elpaish-test-with-temp-env
+   (let* ((pkg-dir (expand-file-name "asset-pkg" temp-dir)))
+     (elpaish-test-create-dummy-pkg pkg-dir "asset-pkg" "1.0.0" "Asset Tree")
+     (make-directory (expand-file-name "core/js" pkg-dir) t)
+     (make-directory (expand-file-name "core/__pycache__" pkg-dir) t)
+     (make-directory (expand-file-name "core/node_modules/mod" pkg-dir) t)
+     (make-directory (expand-file-name "core/.venv/bin" pkg-dir) t)
+     (with-temp-file (expand-file-name "eaf.py" pkg-dir) (insert "print('ok')\n"))
+     (with-temp-file (expand-file-name "dependencies.json" pkg-dir) (insert "{}\n"))
+     (with-temp-file (expand-file-name "core/sub.py" pkg-dir) (insert "x = 1\n"))
+     (with-temp-file (expand-file-name "core/test-fixture.json" pkg-dir) (insert "{}\n"))
+     (with-temp-file (expand-file-name "core/test-helper.el" pkg-dir) (insert "(provide 'test-helper)\n"))
+     (with-temp-file (expand-file-name "core/js/bridge.js" pkg-dir) (insert "console.log(1);\n"))
+     (with-temp-file (expand-file-name "core/__pycache__/sub.cpython-312.pyc" pkg-dir) (insert "junk"))
+     (with-temp-file (expand-file-name "core/node_modules/mod/index.js" pkg-dir) (insert "junk"))
+     (with-temp-file (expand-file-name "core/.venv/bin/python" pkg-dir) (insert "junk"))
+     (let* ((rec (elpaish-register-package
+                  'asset-pkg pkg-dir
+                  :streams '(eaf)
+                  :files '("asset-pkg.el" "eaf.py" "core" "dependencies.json")
+                  :preflight-skip t))
+            (collected (elpaish--collect-files pkg-dir (elpaish-recipe-files rec)
+                                               "asset-pkg" rec)))
+       (should (member "asset-pkg.el" collected))
+       (should (member "eaf.py" collected))
+       (should (member "dependencies.json" collected))
+       (should (member "core/sub.py" collected))
+       (should (member "core/test-fixture.json" collected))
+       (should (member "core/js/bridge.js" collected))
+       (should-not (member "core/test-helper.el" collected))
+       (should-not (member "core/__pycache__/sub.cpython-312.pyc" collected))
+       (should-not (member "core/node_modules/mod/index.js" collected))
+       (should-not (member "core/.venv/bin/python" collected))
+       (let ((tar-file (elpaish-build-package rec 'eaf elpaish-output-dir)))
+         (should (string-suffix-p ".tar" tar-file))
+         (should (eq (elpaish-recipe-built-type rec) 'tar))
+         (with-temp-buffer
+           (should (zerop (call-process "tar" nil t nil "-tf" tar-file)))
+           (let ((out (buffer-string)))
+             (should (string-match-p "core/sub\\.py" out))
+             (should (string-match-p "core/js/bridge\\.js" out))
+             (should-not (string-match-p "__pycache__" out))
+             (should-not (string-match-p "node_modules" out)))))))))
+
+(ert-deftest elpaish-test-collect-recursive-globs ()
+  "Test `**' recursive glob patterns in `elpaish--collect-files'."
+  (elpaish-test-with-temp-env
+   (let ((pkg-dir (expand-file-name "glob-pkg" temp-dir)))
+     (elpaish-test-create-dummy-pkg pkg-dir "glob-pkg" "1.0.0" "Glob Test")
+     (make-directory (expand-file-name "core/nested" pkg-dir) t)
+     (with-temp-file (expand-file-name "core/a.py" pkg-dir) (insert "a\n"))
+     (with-temp-file (expand-file-name "core/nested/b.py" pkg-dir) (insert "b\n"))
+     (with-temp-file (expand-file-name "core/nested/c.txt" pkg-dir) (insert "c\n"))
+     (let ((collected (elpaish--collect-files pkg-dir '("glob-pkg.el" "core/**/*.py") "glob-pkg")))
+       (should (member "glob-pkg.el" collected))
+       (should (member "core/a.py" collected))
+       (should (member "core/nested/b.py" collected))
+       (should-not (member "core/nested/c.txt" collected))))))
+
+(ert-deftest elpaish-test-setup-metadata-roundtrip ()
+  "Test `:setup' and `:setup-manifest' round-trip in pkg.el and archive-contents."
+  (elpaish-test-with-temp-env
+   (let* ((pkg-dir (expand-file-name "eaf-demo" temp-dir)))
+     (make-directory pkg-dir t)
+     (with-temp-file (expand-file-name "eaf-demo.el" pkg-dir)
+       (insert ";;; eaf-demo.el --- EAF demo -*- lexical-binding: t; -*-\n(provide 'eaf-demo)\n"))
+     (with-temp-file (expand-file-name "dependencies.json" pkg-dir)
+       (insert "{\"pacman\": [\"aria2\"]}\n"))
+     (elpaish-register-package
+      'eaf-demo pkg-dir
+      :streams '(eaf)
+      :files '("eaf-demo.el" "dependencies.json")
+      :requires '(eaf)
+      :url "https://example.com/eaf-demo"
+      :keywords '("eaf" "tools")
+      :setup '(:venv-group "eaf")
+      :setup-manifest "dependencies.json"
+      :preflight-skip t)
+     (elpaish-build-all 'eaf elpaish-output-dir)
+     (let* ((eaf-dir (elpaish-stream-dir 'eaf elpaish-output-dir))
+            (ac-file (expand-file-name "archive-contents" eaf-dir))
+            (ac-data (with-temp-buffer
+                       (insert-file-contents ac-file)
+                       (read (current-buffer))))
+            (entry (assq 'eaf-demo (cdr ac-data)))
+            (extras (aref (cdr entry) 4))
+            (setup-extra (cdr (assq :elpaish-setup extras)))
+            (tar-file (car (directory-files eaf-dir t "\\`eaf-demo-.*\\.tar\\'"))))
+       (should (equal (plist-get setup-extra :venv-group) "eaf"))
+       (should (equal (plist-get setup-extra :manifest) "dependencies.json"))
+       (should tar-file)
+       ;; Verify <pkg>-pkg.el inside the tarball parses cleanly via package.el
+       (let ((unpack-dir (make-temp-file "elpaish-unpack-" t)))
+         (unwind-protect
+             (progn
+               (should (zerop (call-process "tar" nil nil nil "-xf" tar-file "-C" unpack-dir)))
+               (let* ((pkg-el (car (directory-files-recursively unpack-dir "eaf-demo-pkg\\.el\\'")))
+                      (desc (with-temp-buffer
+                              (insert-file-contents pkg-el)
+                              (package-process-define-package (read (current-buffer))))))
+                 (should (equal (mapcar #'car (package-desc-reqs desc)) '(eaf)))
+                 (should (equal (cdr (assq :keywords (package-desc-extras desc)))
+                                '("eaf" "tools")))
+                 (should (equal (cdr (assq :elpaish-setup (package-desc-extras desc)))
+                                setup-extra))))
+           (delete-directory unpack-dir t)))))))
+
+(ert-deftest elpaish-test-packages-file-override-precedence ()
+  "Test `elpaish-packages-file' overrides default `elpaish-packages-files'."
+  (elpaish-test-with-temp-env
+   (let* ((custom-file (expand-file-name "custom-packages.el" temp-dir)))
+     (with-temp-file custom-file (insert ";; custom\n"))
+     (let ((elpaish-packages-file custom-file)
+           (elpaish-packages-files '("packages.el")))
+       (should (equal (elpaish-find-packages-files) (list custom-file)))))))
+
 (provide 'test-elpaish)
 ;;; test-elpaish.el ends here

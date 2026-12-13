@@ -112,13 +112,14 @@ falling back to the first available secret key in the GPG keyring."
 
 (defcustom elpaish-release-mode 'all
   "Default release mode / track for building packages.
-Can be `all' (builds elpaish, elpaish-stable, and elpaish-staging),
-`elpaish' (snapshot date versions), `elpaish-stable' (semver tags only),
-or `elpaish-staging' (pre-release tags and git describe)."
-  :type '(choice (const :tag "All Tracks (elpaish, stable, staging)" all)
-                 (const :tag "elpaish (Snapshot date versions)" elpaish)
-                 (const :tag "elpaish-stable (Clean semver tags only)" elpaish-stable)
-                 (const :tag "elpaish-staging (Pre-release & describe)" elpaish-staging))
+Can be `all' (builds all registered streams), `snapshot' (`elpaish'),
+`stable' (`elpaish-stable'), `staging' (`elpaish-staging'), or `eaf'."
+  :type '(choice (const :tag "All Streams" all)
+                 (const :tag "snapshot (Snapshot date versions)" snapshot)
+                 (const :tag "stable (Clean semver tags only)" stable)
+                 (const :tag "staging (Pre-release & describe)" staging)
+                 (const :tag "eaf (EAF opt-in stream)" eaf)
+                 (symbol :tag "Custom stream"))
   :group 'elpaish)
 
 (defcustom elpaish-run-preflight t
@@ -141,8 +142,75 @@ or `elpaish-staging' (pre-release tags and git describe)."
   :type 'string
   :group 'elpaish)
 
-(defconst elpaish-streams '(snapshot stable staging)
-  "List of supported package archive release streams.")
+(defvar elpaish-streams '(snapshot stable staging eaf)
+  "List of registered package archive release stream symbols.
+Updated automatically when `elpaish-stream-definitions' changes.")
+
+(defcustom elpaish-stream-definitions
+  '((snapshot :aliases (elpaish unstable)
+              :strategy snapshot
+              :default-member t
+              :archive-name "elpaish"
+              :label "snapshot"
+              :card-heading "Snapshot"
+              :card-description "Development builds with date-based versioning."
+              :card-button "Browse Snapshot Packages")
+    (stable   :aliases (elpaish-stable release)
+              :strategy stable
+              :default-member t
+              :archive-name "elpaish-stable"
+              :label "stable"
+              :card-heading "Stable"
+              :card-description
+              "Official release builds with semver tags. Packages without version tags are omitted."
+              :card-button "Browse Stable Packages")
+    (staging  :aliases (elpaish-staging pre beta rc)
+              :strategy staging
+              :default-member t
+              :archive-name "elpaish-staging"
+              :label "staging"
+              :card-heading "Staging"
+              :card-description
+              "Pre-releases and git describe-derived versioning for integration tests."
+              :card-button "Browse Staging Packages")
+    (eaf      :aliases (elpaish-eaf)
+              :strategy snapshot
+              :default-member nil
+              :archive-name "elpaish-eaf"
+              :label "eaf"
+              :card-heading "EAF (Opt-in)"
+              :card-description
+              "Emacs Application Framework core and apps (Python/Qt6 runtime)."
+              :card-button "Browse EAF Packages"))
+  "Registered ELPAish release stream definitions.
+Each entry has the form (STREAM-SYM . PLIST) supporting `:aliases',
+`:strategy', `:default-member', `:archive-name', `:label',
+`:card-heading', `:card-description', and `:card-button'."
+  :type '(alist :key-type symbol :value-type plist)
+  :set (lambda (sym val)
+         (set-default sym val)
+         (setq elpaish-streams (mapcar #'car val)))
+  :group 'elpaish)
+
+(defun elpaish-streams ()
+  "Return the list of registered release stream symbols."
+  (mapcar #'car elpaish-stream-definitions))
+
+(defun elpaish-stream-definition (stream)
+  "Return the plist definition for STREAM from `elpaish-stream-definitions'."
+  (cdr (assq (elpaish-canonical-stream stream) elpaish-stream-definitions)))
+
+(defun elpaish-stream-strategy (stream)
+  "Return the version-derivation strategy symbol for STREAM."
+  (let ((canon (elpaish-canonical-stream stream)))
+    (or (plist-get (cdr (assq canon elpaish-stream-definitions)) :strategy)
+        canon)))
+
+(defun elpaish-stream-default-member-p (stream)
+  "Return non-nil if recipes without `:streams' publish to STREAM."
+  (let ((canon (elpaish-canonical-stream stream)))
+    (not (null (plist-get (cdr (assq canon elpaish-stream-definitions))
+                          :default-member)))))
 
 (defcustom elpaish-bootstrap-packages
   '(compat web-server htmlize annotated-completing-read logx transient
@@ -165,6 +233,7 @@ or `elpaish-staging' (pre-release tags and git describe)."
   (preflight-skip nil :type (choice boolean list) :documentation "Checks to skip in preflight.")
   (info-files nil :type (choice null boolean string list) :documentation "Opt-in documentation file or list of files for Info manual generation.")
   (info-skip nil :type boolean :documentation "When non-nil, skip generation of Info manual for this package.")
+  (streams nil :type list :documentation "Explicit list of stream symbols for this recipe, or nil for default streams.")
   (disabled-streams nil :type list :documentation "List of stream symbols where this package is suppressed/disabled.")
   (disabled nil :type boolean :documentation "Non-nil to exclude from archive builds while keeping local installs.")
   (hidden nil :type boolean :documentation "Non-nil to omit this package from website catalogs.")
@@ -176,14 +245,14 @@ or `elpaish-staging' (pre-release tags and git describe)."
   (doc nil :type (choice null string) :documentation "Documentation URL or path.")
   (keywords nil :type list :documentation "List of keywords.")
   (requires nil :type list :documentation "Declared dependencies ((dep min-ver) ...).")
+  (setup nil :type list :documentation "Declarative post-install setup plist.")
+  (setup-manifest nil :type (choice null string) :documentation "Relative path to external dependency manifest.")
   (org-files t :type (choice boolean list)
              :documentation
              "Org documentation files to bundle: t, nil, or list of patterns.")
-  (built-version-snapshot nil :type (choice null string) :documentation "Last built version for snapshot stream.")
-  (built-version-stable nil :type (choice null string) :documentation "Last built version for stable stream.")
-  (built-version-staging nil :type (choice null string) :documentation "Last built version for staging stream.")
+  (built-versions nil :type list :documentation "Alist of (STREAM . VERSION) built versions.")
   (built-hash nil :type (choice null string) :documentation "Git commit hash when last built.")
-  (built-type 'single :type symbol :documentation "Package archive type (\\='single or \\='tar)."))
+  (built-type 'single :type symbol :documentation "Package archive type (\='single or \='tar)."))
 
 
 (defvar elpaish-registry (make-hash-table :test 'equal)
@@ -200,15 +269,37 @@ Dynamically bound by `elpaish-build-all' and `elpaish-build-single' so
 callers can detect and fail on preflight quarantines instead of silently
 publishing an incomplete archive.")
 
-;; Compatibility accessors for single built-version references
+;; Compatibility accessors for per-stream and single built-version references
+(defun elpaish-recipe-built-version-snapshot (recipe)
+  "Return snapshot built version for RECIPE."
+  (elpaish-recipe-version-for-stream recipe 'snapshot))
+
+(gv-define-setter elpaish-recipe-built-version-snapshot (val recipe)
+  `(setf (elpaish-recipe-version-for-stream ,recipe 'snapshot) ,val))
+
+(defun elpaish-recipe-built-version-stable (recipe)
+  "Return stable built version for RECIPE."
+  (elpaish-recipe-version-for-stream recipe 'stable))
+
+(gv-define-setter elpaish-recipe-built-version-stable (val recipe)
+  `(setf (elpaish-recipe-version-for-stream ,recipe 'stable) ,val))
+
+(defun elpaish-recipe-built-version-staging (recipe)
+  "Return staging built version for RECIPE."
+  (elpaish-recipe-version-for-stream recipe 'staging))
+
+(gv-define-setter elpaish-recipe-built-version-staging (val recipe)
+  `(setf (elpaish-recipe-version-for-stream ,recipe 'staging) ,val))
+
 (defun elpaish-recipe-built-version (recipe)
   "Return most recent built version for RECIPE across streams."
-  (or (elpaish-recipe-built-version-snapshot recipe)
-      (elpaish-recipe-built-version-stable recipe)
-      (elpaish-recipe-built-version-staging recipe)))
+  (or (elpaish-recipe-version-for-stream recipe 'snapshot)
+      (elpaish-recipe-version-for-stream recipe 'stable)
+      (elpaish-recipe-version-for-stream recipe 'staging)
+      (cdar (elpaish-recipe-built-versions recipe))))
 
 (gv-define-setter elpaish-recipe-built-version (val recipe)
-  `(setf (elpaish-recipe-built-version-snapshot ,recipe) ,val))
+  `(setf (elpaish-recipe-version-for-stream ,recipe 'snapshot) ,val))
 
 (defun elpaish--remote-url-p (path)
   "Return non-nil if PATH appears to be a remote repository URL or Git spec."
@@ -248,6 +339,9 @@ publishing an incomplete archive.")
 				    doc
                                     keywords
 				    requires
+				    setup
+				    setup-manifest
+				    streams
 				    disabled-streams
                                     suppress-streams
                                     docs-url
@@ -268,6 +362,8 @@ INFO-FILES (or INFO-DOC, INFO-DOCS, INFO-MANUAL, INFO-MANUALS) opts into
 Info manual generation; specify a file string, list of file strings, or t.
 INFO-SKIP is a boolean; when non-nil, suppresses Info manual generation
 for this package.
+STREAMS is an optional list of stream symbols to which this recipe is
+restricted (nil means all default-member streams).
 DISABLED-STREAMS (or SUPPRESS-STREAMS) is a list of suppressed stream
 symbols.
 DISABLED omits the package from archive publication and website catalogs
@@ -281,11 +377,17 @@ MIRROR (or MIRROR-P, EXTERNAL, EXTERNAL-P, THIRD-PARTY) tags the package
 as an upstream mirror.
 FORK (or FORK-P) tags the package as a maintained fork.
 ORIGIN explicitly specifies origin symbol: \\='mirror, \\='fork, or \\='tychoish.
-SUMMARY, URL, KEYWORDS, and REQUIRES provide package metadata."
+SUMMARY, URL, KEYWORDS, and REQUIRES provide package metadata.
+SETUP is an optional declarative plist emitted as `:elpaish-setup'
+metadata; SETUP-MANIFEST is an optional manifest path (e.g.
+\"dependencies.json\") merged as `:manifest' when omitted from SETUP."
   (let* ((raw-name (if (symbolp name) (symbol-name name) (string-trim name)))
          (name-str (string-remove-suffix ".el" raw-name))
          (effective-source (or source-directory-path source-dir "."))
          (effective-test (or test-directory-path test-dir))
+         (raw-streams (append (when (listp streams) streams)
+                              (when (and streams (symbolp streams)) (list streams))))
+         (allowed-streams (seq-uniq (mapcar #'elpaish-canonical-stream (delq nil raw-streams))))
          (raw-disabled (append (when (listp disabled-streams) disabled-streams)
                                (when (symbolp disabled-streams) (list disabled-streams))
                                (when (listp suppress-streams) suppress-streams)
@@ -338,15 +440,16 @@ SUMMARY, URL, KEYWORDS, and REQUIRES provide package metadata."
                   :external-p (and (or is-mirror is-fork (not (eq effective-origin 'tychoish))) t)
                   :fork-p is-fork
                   :origin effective-origin
+                  :streams allowed-streams
                   :disabled-streams dis-streams
                   :summary (or summary "No description")
                   :url url
                   :doc (or doc docs-url)
                   :keywords (or keywords '("tools"))
-                  :requires requires
-                  :built-version-snapshot nil
-                  :built-version-stable nil
-                  :built-version-staging nil
+                  :requires (elpaish--normalize-requires requires)
+                  :setup setup
+                  :setup-manifest setup-manifest
+                  :built-versions nil
                   :built-hash nil
                   :built-type 'single)))
     (puthash name-str recipe elpaish-registry)
@@ -371,6 +474,17 @@ SUMMARY, URL, KEYWORDS, and REQUIRES provide package metadata."
         (dis (elpaish-recipe-disabled-streams recipe)))
     (and dis (memq canon (mapcar #'elpaish-canonical-stream dis)))))
 
+(defun elpaish-recipe-allowed-in-stream-p (recipe stream)
+  "Return non-nil if RECIPE is eligible to build on STREAM.
+Ignores global `:disabled'; checks `:streams', `:disabled-streams', and
+`:default-member' on `elpaish-stream-definitions'."
+  (let ((canon (elpaish-canonical-stream stream))
+        (allowed (elpaish-recipe-streams recipe)))
+    (and (not (elpaish-recipe-disabled-for-stream-p recipe canon))
+         (if allowed
+             (memq canon (mapcar #'elpaish-canonical-stream allowed))
+           (elpaish-stream-default-member-p canon)))))
+
 (defun elpaish-clear-registry ()
   "Clear all registered recipes from the registry."
   (interactive)
@@ -380,13 +494,15 @@ SUMMARY, URL, KEYWORDS, and REQUIRES provide package metadata."
 
 (defun elpaish-canonical-stream (stream)
   "Return canonical stream symbol for STREAM.
-STREAM can be \\='snapshot, \\='stable, \\='staging, or \\='all."
-  (pcase stream
-    ((or 'snapshot 'elpaish 'unstable) 'snapshot)
-    ((or 'stable 'elpaish-stable 'release) 'stable)
-    ((or 'staging 'elpaish-staging 'pre 'beta 'rc) 'staging)
-    ('all 'all)
-    (_ 'snapshot)))
+Resolves registered streams and aliases in `elpaish-stream-definitions',
+preserving \\='all and falling back to \\='snapshot for unknown symbols."
+  (if (eq stream 'all)
+      'all
+    (or (cl-loop for (canon . plist) in elpaish-stream-definitions
+                 when (or (eq stream canon)
+                          (memq stream (plist-get plist :aliases)))
+                 return canon)
+        'snapshot)))
 
 (defun elpaish-stream-dir (stream &optional root-directory-path)
   "Return destination directory for STREAM under ROOT-DIRECTORY-PATH.
@@ -400,18 +516,12 @@ ROOT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
 
 (defun elpaish-recipe-version-for-stream (recipe stream)
   "Return stored built version string for RECIPE on STREAM."
-  (pcase (elpaish-canonical-stream stream)
-    ('snapshot (elpaish-recipe-built-version-snapshot recipe))
-    ('stable (elpaish-recipe-built-version-stable recipe))
-    ('staging (elpaish-recipe-built-version-staging recipe))
-    (_ (elpaish-recipe-built-version recipe))))
+  (let ((canon (elpaish-canonical-stream stream)))
+    (alist-get canon (elpaish-recipe-built-versions recipe))))
 
 (gv-define-setter elpaish-recipe-version-for-stream (val recipe stream)
-  `(pcase (elpaish-canonical-stream ,stream)
-     ('snapshot (setf (elpaish-recipe-built-version-snapshot ,recipe) ,val))
-     ('stable (setf (elpaish-recipe-built-version-stable ,recipe) ,val))
-     ('staging (setf (elpaish-recipe-built-version-staging ,recipe) ,val))
-     (_ (setf (elpaish-recipe-built-version-snapshot ,recipe) ,val))))
+  `(let ((canon (elpaish-canonical-stream ,stream)))
+     (setf (alist-get canon (elpaish-recipe-built-versions ,recipe)) ,val)))
 
 
 (defvar elpaish--resolved-repo-path-cache (make-hash-table :test 'eq)
@@ -606,12 +716,13 @@ Derives deterministic UTC date strings from Git commit timestamps."
 
 (defun elpaish-derive-version (recipe &optional stream)
   "Derive package version string for RECIPE on STREAM.
-STREAM can be \\='snapshot, \\='stable, or \\='staging.  Return
-normalized version string, or nil for \\='stable if no tag is present."
+STREAM resolves via `elpaish-stream-strategy'.  Return normalized version
+string, or nil for `stable' if no tag is present."
   (let* ((repo-dir (elpaish--resolve-repo-path recipe))
          (source-dir-rel (elpaish--recipe-source-dir-relative recipe))
          (canon (elpaish-canonical-stream (or stream 'snapshot)))
-         (raw-ver (pcase canon
+         (strategy (elpaish-stream-strategy canon))
+         (raw-ver (pcase strategy
                     ('snapshot
                      (elpaish--get-snapshot-version repo-dir source-dir-rel))
                     ('stable
@@ -619,7 +730,7 @@ normalized version string, or nil for \\='stable if no tag is present."
                     ('staging
                      (elpaish--get-staging-version repo-dir))
                     (_
-                     (elpaish--get-snapshot-version repo-dir)))))
+                     (elpaish--get-snapshot-version repo-dir source-dir-rel)))))
     (when raw-ver
       (condition-case nil
           (package-version-join (version-to-list raw-ver))
@@ -717,10 +828,74 @@ are bundled into package archives unless excluded by recipe configuration."
     "UNLICENSE" "UNLICENSE.*")
   "Wildcard patterns for documentation and licensing files bundled into packages.")
 
+(defconst elpaish--excluded-asset-dirs
+  '("__pycache__" ".pytest_cache" ".venv" "venv" "node_modules" ".git" ".github")
+  "Directory names excluded when collecting recursive asset trees.")
+
+(defun elpaish--excluded-asset-dir-p (dir)
+  "Return non-nil if DIR's basename is in `elpaish--excluded-asset-dirs'."
+  (member (file-name-nondirectory (directory-file-name dir))
+          elpaish--excluded-asset-dirs))
+
+(defun elpaish--recursive-glob-to-regexp (pattern)
+  "Convert recursive glob PATTERN (supporting `**') into an anchored regexp."
+  (let ((i 0)
+        (len (length pattern))
+        (rx "\\`"))
+    (while (< i len)
+      (cond
+       ((and (<= (+ i 3) len) (string= (substring pattern i (+ i 3)) "**/"))
+        (setq rx (concat rx "\\(?:.*/\\)?")
+              i (+ i 3)))
+       ((and (<= (+ i 2) len) (string= (substring pattern i (+ i 2)) "**"))
+        (setq rx (concat rx ".*")
+              i (+ i 2)))
+       ((eq (aref pattern i) ?*)
+        (setq rx (concat rx "[^/]*")
+              i (1+ i)))
+       ((eq (aref pattern i) ??)
+        (setq rx (concat rx "[^/]")
+              i (1+ i)))
+       (t
+        (setq rx (concat rx (regexp-quote (char-to-string (aref pattern i))))
+              i (1+ i)))))
+    (concat rx "\\'")))
+
+(defun elpaish--expand-file-pattern (repo-dir pat)
+  "Expand file or directory pattern PAT under REPO-DIR to relative paths."
+  (let ((clean (directory-file-name pat)))
+    (cond
+     ((file-directory-p (expand-file-name clean repo-dir))
+      (let ((base (expand-file-name clean repo-dir)))
+        (mapcar (lambda (p) (file-relative-name p repo-dir))
+                (directory-files-recursively
+                 base ".*" nil
+                 (lambda (dir) (not (elpaish--excluded-asset-dir-p dir)))))))
+     ((string-match-p "\\*\\*" pat)
+      (let* ((prefix (if (string-match "\\`\\([^[*?]*\\)/" pat)
+                         (match-string 1 pat)
+                       nil))
+             (search-root (if (and prefix (not (string-empty-p prefix))
+                                   (file-directory-p (expand-file-name prefix repo-dir)))
+                              (expand-file-name prefix repo-dir)
+                            repo-dir))
+             (rx (elpaish--recursive-glob-to-regexp pat)))
+        (seq-filter
+         (lambda (rel) (string-match-p rx rel))
+         (mapcar (lambda (p) (file-relative-name p repo-dir))
+                 (directory-files-recursively
+                  search-root ".*" nil
+                  (lambda (dir) (not (elpaish--excluded-asset-dir-p dir))))))))
+     ((string-match-p "[*?]" pat)
+      (file-expand-wildcards pat))
+     ((file-exists-p pat)
+      (list pat)))))
+
 (defun elpaish--collect-files (repo-dir patterns &optional pkg-name recipe)
   "Collect relative file paths in REPO-DIR matching PATTERNS.
-Also includes README, LICENSE, and org documentation files.
-Excludes tests and generated descriptor files.
+Supports single-level wildcards, `**' recursive globs, and directory
+entries.  Also includes README, LICENSE, and org documentation files.
+Excludes tests, caches, virtualenvs, and generated descriptor files.
 PKG-NAME overrides base name detection.
 When RECIPE is given, also excludes any sibling recipe's main file that
 shares RECIPE's source directory, other packages' descriptor files,
@@ -736,21 +911,22 @@ and any patterns in RECIPE's `:exclude-files'."
             (seq-filter #'file-exists-p
                         (if (listp info-files-input) info-files-input (list info-files-input)))))
          (explicit-files
-          (seq-mapcat
-           (lambda (pat)
-             (if (string-match-p "[*?]" pat)
-                 (file-expand-wildcards pat)
-               (when (file-exists-p pat) (list pat))))
-           user-patterns))
+          (seq-mapcat (lambda (pat) (elpaish--expand-file-pattern repo-dir pat))
+                      user-patterns))
          (doc-files
           (seq-mapcat #'file-expand-wildcards elpaish-bundled-doc-patterns))
-         (org-files (elpaish--collect-org-files repo-dir recipe)))
+         (org-files (elpaish--collect-org-files repo-dir recipe))
+         (junk-dir-rx
+          "\\(?:\\`\\|/\\)\\(?:__pycache__\\|\\.pytest_cache\\|\\.venv\\|venv\\|node_modules\\|\\.git\\|\\.github\\)\\(?:/\\|\\'\\)"))
     (thread-last (append explicit-files explicit-info-files doc-files org-files)
       (seq-filter #'file-regular-p)
       (seq-remove (lambda (f)
                     (let ((base (file-name-nondirectory f)))
                       (or (string-match-p "\\`\\.#" base)
+                          (string-match-p junk-dir-rx f)
                           (string-suffix-p ".elc" base)
+                          (string-suffix-p ".pyc" base)
+                          (string-suffix-p ".pyo" base)
                           (string-suffix-p "-autoloads.el" base)
                           ;; Exclude own generated pkg.el if not explicitly requested
                           (and name-str (string= base (format "%s-pkg.el" name-str))
@@ -759,8 +935,9 @@ and any patterns in RECIPE's `:exclude-files'."
                           (and (string-suffix-p "-pkg.el" base)
                                (not (and name-str (string= base (format "%s.el" name-str))))
                                (not (and name-str (string= base (format "%s-pkg.el" name-str)))))
-                          (string-match-p "\\`tests/" f)
-                          (string-prefix-p "test-" base)
+                          (string-match-p "\\`tests?/" f)
+                          (and (string-prefix-p "test-" base)
+                               (string-suffix-p ".el" base))
                           (string-suffix-p "-test.el" base)
                           (string-suffix-p "-tests.el" base)
                           (member base sibling-mains)
@@ -773,22 +950,49 @@ and any patterns in RECIPE's `:exclude-files'."
                                                (string-match-p (wildcard-to-regexp epat) base)))
                                          exclude-patterns))))))
       (seq-uniq))))
-(cl-defun elpaish--generate-pkg-file (dest-file name &key version summary reqs url keywords)
+(defun elpaish--normalize-requires (reqs)
+  "Normalize REQS list into canonical `(SYM VERSION-LIST)' pairs."
+  (mapcar (lambda (r)
+            (let* ((dep (if (consp r) (car r) r))
+                   (raw-ver (if (consp r) (cadr r) nil))
+                   (ver-list (cond
+                              ((null raw-ver) '(0))
+                              ((stringp raw-ver) (version-to-list raw-ver))
+                              ((listp raw-ver) raw-ver)
+                              (t '(0)))))
+              (list dep ver-list)))
+          reqs))
+
+(defun elpaish--effective-setup-spec (recipe)
+  "Return normalized `:elpaish-setup' plist for RECIPE, or nil."
+  (when recipe
+    (let ((spec (copy-sequence (elpaish-recipe-setup recipe)))
+          (manifest (elpaish-recipe-setup-manifest recipe)))
+      (when (and manifest (not (plist-member spec :manifest)))
+        (setq spec (plist-put spec :manifest manifest)))
+      spec)))
+
+(cl-defun elpaish--generate-pkg-file (dest-file name &key version summary reqs url keywords setup)
   "Write `<pkg>-pkg.el' descriptor for NAME at DEST-FILE.
-VERSION, SUMMARY, REQS, URL, and KEYWORDS provide the descriptor metadata."
+VERSION, SUMMARY, REQS, URL, KEYWORDS, and SETUP provide the descriptor
+metadata."
   (with-temp-file dest-file
     (insert ";; -*- no-byte-compile: t -*-\n")
     (let ((req-forms (mapcar (lambda (r)
-                               (let ((dep (car r))
-                                     (ver (cadr r)))
-                                 (list dep (if (stringp ver) ver (package-version-join ver)))))
+                               (let ((dep (if (consp r) (car r) r))
+                                     (ver (if (consp r) (cadr r) "0")))
+                                 (list dep (cond ((null ver) "0")
+                                                 ((stringp ver) ver)
+                                                 (t (package-version-join ver))))))
                              reqs))
-          (extra-kws (append (when url `(:url ,url))
-                             (when keywords `(:keywords ,@keywords)))))
+          (extra-parts (delq nil
+                             (list (when url (format ":url %S" url))
+                                   (when keywords (format ":keywords '%S" keywords))
+                                   (when setup (format ":elpaish-setup '%S" setup))))))
       (insert (format "(define-package %S %S %S\n  '%S\n"
                       name version (or summary "No description") req-forms))
-      (when extra-kws
-        (insert (format "  %s" (mapconcat (lambda (x) (format "%S" x)) extra-kws " "))))
+      (when extra-parts
+        (insert (format "  %s" (string-join extra-parts " "))))
       (insert ")\n"))))
 
 (defvar elpaish--texinfo-warned nil
@@ -813,10 +1017,10 @@ VERSION, SUMMARY, REQS, URL, and KEYWORDS provide the descriptor metadata."
 
 (cl-defun elpaish--create-tar-package (repo-dir dest-file pkg-name-ver name files
                                                  &key version summary reqs url keywords
-                                                 recipe info-files info-skip)
+                                                 setup recipe info-files info-skip)
   "Create a tar package at DEST-FILE for FILES in REPO-DIR named PKG-NAME-VER.
-NAME is the package's base name.  VERSION, SUMMARY, REQS, URL, and KEYWORDS
-are forwarded to `elpaish--generate-pkg-file' for the bundled descriptor.
+NAME is the package's base name.  VERSION, SUMMARY, REQS, URL, KEYWORDS,
+and SETUP are forwarded to `elpaish--generate-pkg-file'.
 RECIPE or INFO-SKIP governs whether Info manual generation runs."
   (let* ((temp-dir (make-temp-file "elpaish-pkg-" t))
          (pkg-subdir (expand-file-name pkg-name-ver temp-dir)))
@@ -830,7 +1034,8 @@ RECIPE or INFO-SKIP governs whether Info manual generation runs."
           ;; Generate <pkg>-pkg.el inside tarball root
           (elpaish--generate-pkg-file (expand-file-name (format "%s-pkg.el" name) pkg-subdir) name
                                        :version version :summary summary :reqs reqs
-                                       :url url :keywords keywords)
+                                       :url url :keywords keywords
+                                       :setup (or setup (elpaish--effective-setup-spec recipe)))
           ;; Build-time Info manual generation via package-build.el (opt-in)
           (let* ((rec-info (if recipe (elpaish-recipe-info-files recipe) info-files))
                  (skip (or (and recipe (elpaish-recipe-info-skip recipe)) info-skip))
@@ -1480,9 +1685,10 @@ Version numbers still track the source's last commit (see
          (main-file (expand-file-name main-file-name repo-dir))
          (current-commit (elpaish--current-hash repo-dir source-dir-rel)))
 
-    ;; Check if package is disabled for this stream
-    (when (elpaish-recipe-disabled-for-stream-p recipe effective-stream)
-      (logx 'info :msg (format "Omitting %s from %s: Package is suppressed for this stream." name effective-stream)
+    ;; Check if package is eligible for this stream
+    (unless (elpaish-recipe-allowed-in-stream-p recipe effective-stream)
+      (logx 'info :msg (format "Omitting %s from %s: Package is not enabled for this stream."
+                               name effective-stream)
             :pkg name :stream effective-stream)
       (cl-return-from elpaish-build-package nil))
 
@@ -1516,7 +1722,12 @@ Version numbers still track the source's last commit (see
                                  (string= main-file-name (format "%s-pkg.el" name)))
                        (error "Refusing to build %s: main file %s missing from collected files %S"
                               name main-file-name files)))
-             (is-tar (or (> (length files) 1) (string= main-file-name (format "%s-pkg.el" name))))
+             (is-tar (or (> (length files) 1)
+                         (string= main-file-name (format "%s-pkg.el" name))
+                         (seq-some (lambda (f)
+                                     (or (string-match-p "/" f)
+                                         (not (string-suffix-p ".el" f))))
+                                   files)))
              (pkg-type (if is-tar 'tar 'single))
              (pkg-name-ver (format "%s-%s" name version-str))
              (dest-file (expand-file-name (format "%s.%s" pkg-name-ver (if is-tar "tar" "el"))
@@ -1535,6 +1746,7 @@ Version numbers still track the source's last commit (see
               (elpaish--create-tar-package repo-dir dest-file pkg-name-ver name files
                                             :version version-str :summary summary
                                             :reqs reqs :url url :keywords keywords
+                                            :setup (elpaish--effective-setup-spec recipe)
                                             :recipe recipe)
             (write-region (point-min) (point-max) dest-file nil 'silent)))
 
@@ -1569,23 +1781,25 @@ OUTPUT-DIRECTORY-PATH defaults to stream destination directory."
           (delq nil
                 (mapcar
                  (lambda (recipe)
-                   (unless (or (elpaish-recipe-disabled recipe)
-                               (elpaish-recipe-disabled-for-stream-p recipe effective-stream))
+                   (when (and (not (elpaish-recipe-disabled recipe))
+                              (elpaish-recipe-allowed-in-stream-p recipe effective-stream))
                      (when-let* ((ver-str (elpaish-recipe-version-for-stream recipe effective-stream)))
                        (let* ((name (intern (elpaish-recipe-name recipe)))
                               (ver (version-to-list ver-str))
                               (summary (or (elpaish-recipe-summary recipe) "No description"))
                               (pkg-type (or (elpaish-recipe-built-type recipe) 'single))
-                              (reqs (elpaish-recipe-requires recipe))
+                              (reqs (elpaish--normalize-requires (elpaish-recipe-requires recipe)))
                               (url (elpaish-recipe-url recipe))
                               (doc (elpaish-recipe-doc recipe))
                               (keywords (elpaish-recipe-keywords recipe))
                               (commit (elpaish-recipe-built-hash recipe))
+                              (setup-spec (elpaish--effective-setup-spec recipe))
                               (extras (delq nil
                                             (list (when url (cons :url url))
                                                   (when doc (cons :doc doc))
                                                   (when commit (cons :commit commit))
-                                                  (when keywords (cons :keywords keywords))))))
+                                                  (when keywords (cons :keywords keywords))
+                                                  (when setup-spec (cons :elpaish-setup setup-spec))))))
                          `(,name . [,ver ,reqs ,summary ,pkg-type ,extras])))))
                  recipes))))
     (make-directory target-dir t)
@@ -1613,7 +1827,7 @@ OUTPUT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
   (let* ((effective-mode (or mode elpaish-release-mode))
          (target-root (or output-directory-path elpaish-output-dir))
          (streams (if (eq effective-mode 'all)
-                      elpaish-streams
+                      (elpaish-streams)
                     (list (elpaish-canonical-stream effective-mode))))
          (server-was-running (elpaish-server-running-p))
          (preview-port (and server-was-running (elpaish--server-port elpaish-server-process)))
@@ -1623,9 +1837,12 @@ OUTPUT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
       (make-directory target-root t)
       (dolist (stream streams)
         (let* ((stream-dir (elpaish-stream-dir stream target-root))
-               (recipes (seq-remove #'elpaish-recipe-disabled
-                                    (sort (hash-table-values elpaish-registry)
-                                          (lambda (a b) (string< (elpaish-recipe-name a) (elpaish-recipe-name b)))))))
+               (recipes (seq-filter
+                         (lambda (r)
+                           (and (not (elpaish-recipe-disabled r))
+                                (elpaish-recipe-allowed-in-stream-p r stream)))
+                         (sort (hash-table-values elpaish-registry)
+                               (lambda (a b) (string< (elpaish-recipe-name a) (elpaish-recipe-name b)))))))
           (make-directory stream-dir t)
           (let ((results (elpaish-async-mapcar
                           (lambda (recipe)
@@ -1784,11 +2001,15 @@ OUTPUT-DIRECTORY-PATH overrides destination directory."
                              (cons n summary)))
                          names))
           (picked (annotated-completing-read table :prompt "Build ELPAish package: " :require-match t))
+          (stream-table (cons (cons "all" "Build across all applicable release streams")
+                              (mapcar (lambda (st)
+                                        (let ((def (cdr (assq st elpaish-stream-definitions))))
+                                          (cons (symbol-name st)
+                                                (or (plist-get def :card-description)
+                                                    (format "Build %s release stream" st)))))
+                                      (elpaish-streams))))
           (stream-choice (annotated-completing-read
-                          '(("all" . "Build across all release streams (snapshot, stable, staging)")
-                            ("snapshot" . "Snapshot / development release stream")
-                            ("stable" . "Clean semver release stream")
-                            ("staging" . "Pre-release / RC release stream"))
+                          stream-table
                           :prompt "Release stream: " :default "all" :require-match t)))
      (list (gethash picked elpaish-registry) (intern stream-choice))))
   (let* ((recipe (cond
@@ -1805,7 +2026,8 @@ OUTPUT-DIRECTORY-PATH overrides destination directory."
       (user-error "Recipe %s not found in registry" recipe-or-name))
     (elpaish-with-build-buffer (format "%s (%s)" (elpaish-recipe-name recipe) effective-stream)
       (let ((streams (if (eq effective-stream 'all)
-                         elpaish-streams
+                         (seq-filter (lambda (st) (elpaish-recipe-allowed-in-stream-p recipe st))
+                                     (elpaish-streams))
                        (list (elpaish-canonical-stream effective-stream)))))
         (dolist (st streams)
           (let ((stream-dir (elpaish-stream-dir st target-root)))
@@ -2296,10 +2518,11 @@ If IDLE is non-nil, run rebuilds when Emacs is idle for INTERVAL."
   (if-let* ((name (tabulated-list-get-id))
             (recipe (gethash name elpaish-registry)))
       (progn
-        (dolist (stream elpaish-streams)
-          (elpaish-build-package recipe stream)
-          (elpaish-generate-archive-contents stream)
-          (elpaish-generate-stream-index stream))
+        (dolist (stream (elpaish-streams))
+          (when (elpaish-recipe-allowed-in-stream-p recipe stream)
+            (elpaish-build-package recipe stream)
+            (elpaish-generate-archive-contents stream)
+            (elpaish-generate-stream-index stream)))
         (elpaish-generate-top-index)
         (elpaish-status-refresh))
     (user-error "No recipe at point")))
@@ -2376,7 +2599,8 @@ If IDLE is non-nil, run rebuilds when Emacs is idle for INTERVAL."
     ("a" "Build all packages (all streams)" (lambda () (interactive) (elpaish-build-all 'all)))
     ("rd" "Build snapshot stream" (lambda () (interactive) (elpaish-build-all 'snapshot)))
     ("rl" "Build stable stream" (lambda () (interactive) (elpaish-build-all 'stable)))
-    ("rs" "Build staging stream" (lambda () (interactive) (elpaish-build-all 'staging)))]
+    ("rs" "Build staging stream" (lambda () (interactive) (elpaish-build-all 'staging)))
+    ("re" "Build eaf stream" (lambda () (interactive) (elpaish-build-all 'eaf)))]
    ["Quality & Inspection"
     ("po" "Preflight single package" elpaish-preflight-single)
     ("pa" "Preflight all packages" elpaish-status-preflight-all)

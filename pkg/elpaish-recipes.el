@@ -105,7 +105,13 @@ FILES may be a single path/glob, a list of paths/globs, or nil
 Expands wildcards across the current directory hierarchy and returns a
 deduplicated list of resolved existing file paths."
   (let* ((patterns (cond
-                    ((null files) (or elpaish-packages-files (list elpaish-packages-file)))
+                    ((null files)
+                     (if (and (stringp elpaish-packages-file)
+                              (not (string-empty-p elpaish-packages-file))
+                              (not (string= elpaish-packages-file "packages.el"))
+                              (equal elpaish-packages-files '("packages.el")))
+                         (list elpaish-packages-file)
+                       (or elpaish-packages-files (list elpaish-packages-file))))
                     ((listp files) files)
                     ((stringp files) (list files))
                     (t (list (format "%s" files)))))
