@@ -28,7 +28,7 @@
 (declare-function elpaish-build-package "elpaish" (recipe &optional stream output-directory-path))
 (declare-function elpaish-preflight-package "elpaish" (recipe))
 (declare-function elpaish--recipe-source-path "elpaish" (recipe))
-(declare-function elpaish-install--resolve-repository-recipe "elpaish-install" (pkg))
+(declare-function elpaish-resolve-recipe "elpaish-recipes" (pkg))
 (defvar elpaish-registry)
 
 (defgroup elpaish-async nil
@@ -197,8 +197,8 @@ REGISTRY-RECIPES synchronizes sibling recipes into the worker registry."
          (elpaish-load-packages))
        (let* ((rec (cond
                     ((elpaish-recipe-p recipe-or-name) recipe-or-name)
-                    ((fboundp 'elpaish-install--resolve-repository-recipe)
-                     (elpaish-install--resolve-repository-recipe recipe-or-name))
+                    ((fboundp 'elpaish-resolve-recipe)
+                     (elpaish-resolve-recipe recipe-or-name))
                     ((and (boundp 'elpaish-registry) (hash-table-p elpaish-registry))
                      (or (map-elt elpaish-registry (format "%s" recipe-or-name))
                          (map-elt elpaish-registry (if (symbolp recipe-or-name)

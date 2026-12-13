@@ -21,6 +21,7 @@
 (declare-function package-lint-buffer "package-lint")
 (defvar ert--test-registry)
 (declare-function elpaish-recipe-preflight-skip "elpaish" (recipe))
+(declare-function elpaish-ensure-package-dependencies "elpaish-recipes" (dir-or-recipe))
 
 (defgroup elpaish-check nil
   "Preflight checks for Emacs Lisp packages."
@@ -409,8 +410,8 @@ byte-compilation and tests."
          (all-errors nil)
          (all-warnings nil))
     (unless (or (memq 'all skip-list) (null pkg-files))
-      (when (fboundp 'elpaish-install-ensure-package-dependencies)
-        (elpaish-install-ensure-package-dependencies package-dir))
+      (when (fboundp 'elpaish-ensure-package-dependencies)
+        (elpaish-ensure-package-dependencies package-dir))
       ;; 1. Check Parens
       (unless (memq 'parens skip-list)
         (let ((errs (elpaish-check--check-parens pkg-files verbose)))
@@ -567,8 +568,8 @@ headers, and executes ERT test suites, exiting with 0 on success and 1 on error.
          (default-directory package-dir))
     (require 'package)
     (package-initialize)
-    (when (fboundp 'elpaish-install-ensure-package-dependencies)
-      (elpaish-install-ensure-package-dependencies package-dir))
+    (when (fboundp 'elpaish-ensure-package-dependencies)
+      (elpaish-ensure-package-dependencies package-dir))
     (let* ((res (elpaish-check-package package-dir :skip-checks '(parens checkdoc package-lint byte-compile) :verbose t))
            (passed (plist-get res :passed)))
       (kill-emacs (if passed 0 1)))))

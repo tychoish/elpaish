@@ -138,6 +138,13 @@ or `elpaish-staging' (pre-release tags and git describe)."
 (defconst elpaish-streams '(snapshot stable staging)
   "List of supported package archive release streams.")
 
+(defcustom elpaish-bootstrap-packages
+  '(compat web-server htmlize annotated-completing-read logx transient
+    package-lint elpaish-keyring elpaish)
+  "Minimal list of package symbols required to bootstrap ELPAish."
+  :type '(repeat symbol)
+  :group 'elpaish)
+
 ;;; Registry Data Structure
 
 (cl-defstruct (elpaish-recipe (:constructor elpaish-recipe-create))

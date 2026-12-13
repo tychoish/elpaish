@@ -12,8 +12,30 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'elpaish)
+(require 'map)
+(require 'package)
+(require 'seq)
+(require 'subr-x)
 (require 'logx)
+
+(declare-function elpaish-recipe-p "elpaish" (object))
+(declare-function elpaish-recipe-name "elpaish" (recipe))
+(declare-function elpaish-recipe-requires "elpaish" (recipe))
+(declare-function elpaish-recipe-disabled "elpaish" (recipe))
+(declare-function copy-elpaish-recipe "elpaish" (recipe))
+(declare-function elpaish-register-package "elpaish" (name repository-path &rest options))
+(declare-function elpaish-build-package "elpaish" (recipe &optional stream output-directory-path))
+(declare-function elpaish--recipe-source-path "elpaish" (recipe))
+(declare-function elpaish--local-repo-path "elpaish" (recipe))
+(declare-function elpaish--recipe-source-dir-relative "elpaish" (recipe))
+(declare-function elpaish--git-string "elpaish" (dir &rest args))
+(declare-function elpaish--current-hash "elpaish" (repo-dir &optional source-dir-rel))
+
+(defvar elpaish-default-branch)
+(defvar elpaish-registry)
+(defvar elpaish-work-dir)
+(defvar elpaish-sign-packages)
+(defvar elpaish--resolved-repo-path-cache)
 
 (defcustom elpaish-recipe-local-search-dirs '("~/src/")
   "Local checkout root directories searched by `elpaish-recipe-path'.
@@ -123,6 +145,7 @@ Defaults to `elpaish-packages-file' or the first file found by
 FILES can be a single file/glob or a list of files/globs.
 Returns the number of registered recipes."
   (interactive)
+  (require 'elpaish)
   (let ((resolved (elpaish-find-packages-files files)))
     (if resolved
         (progn
@@ -171,6 +194,7 @@ wildcard `(\"*.el\")' pattern used for every discovered package, so
 multi-file packages are picked up automatically at build time without
 enumerating every file here."
   (interactive "DMonorepo root directory: ")
+  (require 'elpaish)
   (let* ((expanded-root (expand-file-name root))
          (candidates (elpaish--discover-candidates expanded-root)))
     (seq-do
@@ -188,6 +212,164 @@ enumerating every file here."
                              (length candidates) expanded-root)
           :count (length candidates) :root expanded-root)
     candidates))
+
+;;; Pure Recipe, Dependency, and Build Primitives
+
+;;;###autoload
+(defun elpaish-extract-header-requires (file)
+  "Extract package requirements list from FILE header via `package-buffer-info'."
+  (require 'package)
+  (when (and file (file-exists-p file))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (when-let* ((pkg-info (condition-case nil (package-buffer-info) (error nil))))
+        (package-desc-reqs pkg-info)))))
+
+;;;###autoload
+(defun elpaish-resolve-recipe (pkg)
+  "Return `elpaish-recipe' for PKG (symbol or string) from `elpaish-registry'."
+  (when (and (boundp 'elpaish-registry)
+             (hash-table-p elpaish-registry))
+    (let ((name-str (if (symbolp pkg) (symbol-name pkg) pkg))
+          (name-sym (if (symbolp pkg) pkg (intern pkg))))
+      (or (map-elt elpaish-registry name-str)
+          (map-elt elpaish-registry name-sym)))))
+
+;;;###autoload
+(defun elpaish-repo-clean-hash (recipe)
+  "Return clean Git HEAD hash for RECIPE, or nil if dirty or non-Git."
+  (when-let* ((repo-dir (and recipe
+                             (fboundp 'elpaish--local-repo-path)
+                             (elpaish--local-repo-path recipe)))
+              ((file-directory-p repo-dir))
+              ((file-exists-p (expand-file-name ".git" repo-dir))))
+    (let* ((rel (and (fboundp 'elpaish--recipe-source-dir-relative)
+                     (elpaish--recipe-source-dir-relative recipe)))
+           (dirty (if rel
+                      (elpaish--git-string repo-dir "status" "--porcelain" "--" rel)
+                    (elpaish--git-string repo-dir "status" "--porcelain"))))
+      (when (or (null dirty) (string-empty-p (string-trim dirty)))
+        (let ((hash (and (fboundp 'elpaish--current-hash)
+                         (elpaish--current-hash repo-dir rel))))
+          (when (and (stringp hash)
+                     (not (string-empty-p hash))
+                     (not (equal hash "uncommitted")))
+            hash))))))
+
+;;;###autoload
+(defun elpaish-ensure-package-dependencies (dir-or-recipe)
+  "Ensure dependencies in Package-Requires of DIR-OR-RECIPE are installed.
+DIR-OR-RECIPE can be an `elpaish-recipe' struct, a directory string, or a file
+string containing package sources.  Extracts dependencies from package header
+and invokes `package-install' for any uninstalled dependency."
+  (unless package-archives
+    (user-error "Cannot ensure package dependencies: `package-archives' is empty"))
+  (unless (bound-and-true-p package-archive-contents)
+    (package-initialize))
+  (let ((recipe (when (and (fboundp 'elpaish-recipe-p)
+                           (elpaish-recipe-p dir-or-recipe))
+                  dir-or-recipe)))
+    (unless (and recipe
+                 (elpaish-recipe-disabled recipe)
+                 (not (elpaish--local-repo-path recipe)))
+      (let ((reqs (cond
+                   ((and recipe (elpaish-recipe-requires recipe))
+                    (elpaish-recipe-requires recipe))
+                   (t
+                    (let* ((is-file (and (stringp dir-or-recipe)
+                                         (file-regular-p dir-or-recipe)))
+                           (source-dir (if recipe
+                                           (elpaish--recipe-source-path recipe)
+                                         (if is-file
+                                             (file-name-directory
+                                              (expand-file-name dir-or-recipe))
+                                           (file-name-as-directory
+                                            (expand-file-name dir-or-recipe)))))
+                           (name (if recipe
+                                     (elpaish-recipe-name recipe)
+                                   (if is-file
+                                       (file-name-base dir-or-recipe)
+                                     (file-name-nondirectory
+                                      (directory-file-name source-dir)))))
+                           (main-file (if is-file
+                                          (expand-file-name dir-or-recipe)
+                                        (expand-file-name (format "%s.el" name)
+                                                          source-dir))))
+                      (elpaish-extract-header-requires main-file))))))
+        (when reqs
+          (let ((missing nil))
+            (dolist (req reqs)
+              (let ((dep-pkg (if (consp req) (car req) req)))
+                (unless (or (eq dep-pkg 'emacs)
+                            (package-installed-p dep-pkg)
+                            (and (boundp 'elpaish-registry)
+                                 (hash-table-p elpaish-registry)
+                                 (map-elt elpaish-registry (symbol-name dep-pkg))))
+                  (push dep-pkg missing))))
+            (when missing
+              (logx 'info
+                    :msg (format "Refreshing package archive contents to install missing dependencies: %S"
+                                 missing)
+                    :missing missing)
+              (package-refresh-contents)
+              (dolist (dep-pkg missing)
+                (logx 'info
+                      :msg (format "Installing missing package dependency: %s" dep-pkg)
+                      :pkg dep-pkg)
+                (condition-case err
+                    (package-install dep-pkg)
+                  (error
+                   (logx 'warn
+                         :msg (format "Warning: Failed to install package dependency %s: %s"
+                                      dep-pkg (error-message-string err))
+                         :pkg dep-pkg
+                         :error (error-message-string err))))))))))))
+
+;;;###autoload
+(cl-defun elpaish-build-source-artifact (repository &key output-dir stream options)
+  "Build an installable package artifact from REPOSITORY.
+REPOSITORY may be a local directory, Git URL, or `elpaish-recipe'.
+OUTPUT-DIR receives intermediate clones and build artifacts (caller owns
+cleanup when provided).  STREAM defaults to `snapshot'.  OPTIONS are
+keyword arguments accepted by `elpaish-register-package' plus `:name'.
+Returns plist (:artifact PATH :recipe RECIPE :clean-hash HASH :name NAME)."
+  (when (and (elpaish-recipe-p repository) options)
+    (error "Recipe objects cannot be combined with registration options"))
+  (unless (or (elpaish-recipe-p repository) (stringp repository))
+    (signal 'wrong-type-argument (list 'string-or-recipe-p repository)))
+  (unless (and (zerop (% (length options) 2))
+               (cl-loop for (key _value) on options by #'cddr always (keywordp key)))
+    (error "Registration options must be keyword/value pairs"))
+  (require 'elpaish)
+  (let* ((base-dir (or output-dir (make-temp-file "elpaish-build-src-" t)))
+         (effective-stream (or stream 'snapshot))
+         (elpaish-work-dir (expand-file-name "repos" base-dir))
+         (elpaish-sign-packages nil)
+         (elpaish-registry (make-hash-table :test #'equal))
+         (elpaish--resolved-repo-path-cache (make-hash-table :test #'eq))
+         (recipe
+          (if (elpaish-recipe-p repository)
+              (copy-elpaish-recipe repository)
+            (let ((name (or (plist-get options :name)
+                            (elpaish-recipe-name-from-url
+                             (directory-file-name repository))))
+                  (args nil))
+              (while options
+                (let ((key (pop options))
+                      (value (pop options)))
+                  (unless (eq key :name)
+                    (setq args (append args (list key value))))))
+              (apply #'elpaish-register-package name repository args))))
+         (clean-hash (elpaish-repo-clean-hash recipe))
+         (artifact (elpaish-build-package recipe effective-stream
+                                          (expand-file-name "build" base-dir))))
+    (unless (and artifact (file-exists-p artifact))
+      (error "Could not build package %s" (elpaish-recipe-name recipe)))
+    (list :artifact artifact
+          :recipe recipe
+          :clean-hash clean-hash
+          :name (elpaish-recipe-name recipe)
+          :output-dir base-dir)))
 
 (provide 'elpaish-recipes)
 
