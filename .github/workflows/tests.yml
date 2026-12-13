@@ -38,7 +38,6 @@ jobs:
             pkg/elpaish-async.el
             pkg/elpaish-check.el
             pkg/elpaish-css.el
-            pkg/elpaish-install.el
             pkg/elpaish-keyring.el
             pkg/elpaish-ops.el
             pkg/elpaish-recipes.el
