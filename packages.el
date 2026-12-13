@@ -451,5 +451,11 @@
  :url "https://github.com/tychoish/stax.el"
  :keywords '("tools" "convenience"))
 
+(let ((eaf-file (expand-file-name
+                 "eaf-packages.el"
+                 (file-name-directory (or load-file-name buffer-file-name default-directory)))))
+  (when (file-exists-p eaf-file)
+    (load eaf-file nil t)))
+
 (provide 'packages)
 ;;; packages.el ends here
