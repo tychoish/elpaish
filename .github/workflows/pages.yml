@@ -95,6 +95,7 @@ jobs:
           - staging
           - stable
           - snapshot
+          - eaf
     steps:
       - uses: actions/checkout@v5
 

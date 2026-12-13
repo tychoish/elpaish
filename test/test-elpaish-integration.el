@@ -250,7 +250,7 @@ regardless, so a consumer without the key installed would fail here."
                                    "Live deployment test disabled")
   (let* ((live-url (elpaish-integration-archive-url))
          (clean-url (string-trim live-url))
-         (base-url (replace-regexp-in-string "/\\(?:snapshot\\|staging\\|stable\\)/?$" "/" clean-url)))
+         (base-url (replace-regexp-in-string "/\\(?:snapshot\\|staging\\|stable\\|eaf\\)/?$" "/" clean-url)))
     (elpaish-integration-test-with-env
      (let ((keyring-file (expand-file-name "elpaish-keyring.gpg" temp-root)))
        (condition-case err
@@ -258,7 +258,7 @@ regardless, so a consumer without the key installed would fail here."
          (error
           (ert-skip (format "Cannot fetch live keyring from %s: %s" base-url (error-message-string err)))))
        (let* ((sub-code
-               (format "(progn (require (quote package)) (setq package-user-dir \"%s/elpa\") (setq package-archives (list (cons \"gnu\" \"https://elpa.gnu.org/packages/\") (cons \"nongnu\" \"https://elpa.nongnu.org/nongnu/\") (cons \"melpa\" \"https://melpa.org/packages/\") (cons \"elpaish-live\" \"%s\"))) (setq package-check-signature (quote allow-unsigned)) (package-initialize) (package-import-keyring \"%s\") (package-refresh-contents) (let* ((live-entries (seq-filter (lambda (e) (equal (package-desc-archive (cadr e)) \"elpaish-live\")) package-archive-contents)) (first-pkg (car (car live-entries)))) (if first-pkg (progn (package-install first-pkg) (require first-pkg) (message \"LIVE_CONSUMER_SUCCESS for %%S\" first-pkg)) (message \"LIVE_ARCHIVE_EMPTY_SUCCESS for %%s\" \"%s\"))))"
+               (format "(progn (require (quote package)) (setq package-user-dir \"%s/elpa\") (setq package-archives (list (cons \"gnu\" \"https://elpa.gnu.org/packages/\") (cons \"nongnu\" \"https://elpa.nongnu.org/nongnu/\") (cons \"melpa\" \"https://melpa.org/packages/\") (cons \"elpaish-live\" \"%s\"))) (setq package-check-signature (quote allow-unsigned)) (package-initialize) (package-import-keyring \"%s\") (package-refresh-contents) (let* ((live-entries (sort (seq-filter (lambda (e) (equal (package-desc-archive (cadr e)) \"elpaish-live\")) package-archive-contents) (lambda (a b) (string< (symbol-name (car a)) (symbol-name (car b)))))) (first-pkg (car (car live-entries)))) (if first-pkg (progn (package-install first-pkg) (require first-pkg) (message \"LIVE_CONSUMER_SUCCESS for %%S\" first-pkg)) (message \"LIVE_ARCHIVE_EMPTY_SUCCESS for %%s\" \"%s\"))))"
                        consumer-home (file-name-as-directory clean-url) keyring-file (file-name-as-directory clean-url)))
               (output-buf (generate-new-buffer " *live-sub-output*"))
               (process-environment (cons (concat "HOME=" consumer-home) process-environment))
@@ -344,6 +344,103 @@ regardless, so a consumer without the key installed would fail here."
                  (should (equal (process-exit-status proc) 0))
                  (should (string-match-p "PREVIEW_SERVER_CONSUMER_SUCCESS" output-str)))))
          (elpaish-stop-server))))))
+
+(ert-deftest elpaish-integration-test-eaf-stream-consumer-install ()
+  "Test EAF multi-asset tarball isolation and clean `emacs -Q' install."
+  (elpaish-integration-skip-unless (elpaish-integration-tests-enabled-p 'local))
+  (elpaish-integration-test-with-env
+   (let ((std-dir (expand-file-name "std-pkg" temp-root))
+         (eaf-dir (expand-file-name "eaf" temp-root))
+         (browser-dir (expand-file-name "eaf-browser" temp-root)))
+     (elpaish-integration--create-fixture-pkg std-dir "std-pkg" "1.0.0" "Std")
+     (elpaish-register-package 'std-pkg std-dir :preflight-skip t)
+
+     (make-directory (expand-file-name "core/js" eaf-dir) t)
+     (make-directory (expand-file-name "core/__pycache__" eaf-dir) t)
+     (with-temp-file (expand-file-name "eaf.el" eaf-dir)
+       (insert ";;; eaf.el --- EAF fixture -*- lexical-binding: t; -*-\n"
+               ";; Version: 0.5\n"
+               "(defvar eaf-build-dir (file-name-directory (locate-library \"eaf\")))\n"
+               "(add-to-list 'load-path (expand-file-name \"core\" eaf-build-dir))\n"
+               "(require 'eaf-epc)\n"
+               "(defvar eaf-app-module-path-alist nil)\n"
+               "(provide 'eaf)\n;;; eaf.el ends here\n"))
+     (with-temp-file (expand-file-name "core/eaf-epc.el" eaf-dir)
+       (insert ";;; eaf-epc.el --- EPC fixture -*- lexical-binding: t; -*-\n"
+               "(provide 'eaf-epc)\n"))
+     (with-temp-file (expand-file-name "eaf.py" eaf-dir)
+       (insert "print('eaf')\n"))
+     (with-temp-file (expand-file-name "core/js/bridge.js" eaf-dir)
+       (insert "console.log('bridge');\n"))
+     (with-temp-file (expand-file-name "core/__pycache__/junk.pyc" eaf-dir)
+       (insert "junk"))
+     (with-temp-file (expand-file-name "dependencies.json" eaf-dir)
+       (insert "{\"pacman\": [\"wmctrl\"], \"pip\": {\"pacman\": [\"epc\"]}}\n"))
+     (with-temp-file (expand-file-name "applications.json" eaf-dir)
+       (insert "{}\n"))
+     (elpaish-register-package
+      'eaf eaf-dir
+      :streams '(eaf)
+      :files '("eaf.el" "eaf.py" "core" "dependencies.json" "applications.json")
+      :preflight-skip t
+      :setup '(:manifest "dependencies.json" :venv-group "eaf" :python-entry "eaf.py"))
+
+     (make-directory browser-dir t)
+     (with-temp-file (expand-file-name "eaf-browser.el" browser-dir)
+       (insert ";;; eaf-browser.el --- Browser fixture -*- lexical-binding: t; -*-\n"
+               ";; Version: 0.1\n"
+               "(defvar eaf-browser-module-path (concat (file-name-directory load-file-name) \"buffer.py\"))\n"
+               "(add-to-list 'eaf-app-module-path-alist (cons \"browser\" eaf-browser-module-path))\n"
+               "(provide 'eaf-browser)\n;;; eaf-browser.el ends here\n"))
+     (with-temp-file (expand-file-name "buffer.py" browser-dir)
+       (insert "class AppBuffer: pass\n"))
+     (with-temp-file (expand-file-name "dependencies.json" browser-dir)
+       (insert "{\"pacman\": [\"aria2\"], \"npm_install\": true}\n"))
+     (elpaish-register-package
+      'eaf-browser browser-dir
+      :streams '(eaf)
+      :requires '((eaf "0.5"))
+      :files '("eaf-browser.el" "buffer.py" "dependencies.json")
+      :preflight-skip t
+      :setup '(:manifest "dependencies.json" :venv-group "eaf"))
+
+     (let ((elpaish-sign-packages nil)
+           (elpaish-run-preflight nil))
+       (elpaish-build-all 'all elpaish-output-dir))
+
+     (let* ((eaf-archive (elpaish-stream-dir 'eaf elpaish-output-dir))
+            (sub-code
+             (format "(progn (require 'package)
+  (let ((package-user-dir \"%s/elpa\")
+        (package-archives (list (cons \"elpaish-eaf\" \"%s\"))))
+    (package-initialize)
+    (package-refresh-contents)
+    (when (assq 'std-pkg package-archive-contents)
+      (error \"std-pkg leaked into eaf stream\"))
+    (unless (assq 'eaf package-archive-contents)
+      (error \"eaf missing from eaf stream\"))
+    (package-install 'eaf-browser)
+    (require 'eaf)
+    (require 'eaf-browser)
+    (unless (featurep 'eaf-epc)
+      (error \"eaf-epc not loaded from core/\"))
+    (unless (file-exists-p eaf-browser-module-path)
+      (error \"buffer.py missing at %%s\" eaf-browser-module-path))
+    (let* ((desc (cadr (assq 'eaf package-alist)))
+           (setup (cdr (assq :elpaish-setup (package-desc-extras desc)))))
+      (unless (equal (plist-get setup :venv-group) \"eaf\")
+        (error \":elpaish-setup missing on installed eaf desc: %%S\" setup)))
+    (message \"EAF_CONSUMER_SUCCESS\")))"
+                     consumer-home (file-name-as-directory eaf-archive)))
+            (output-buf (generate-new-buffer " *eaf-sub-output*"))
+            (process-environment (cons (concat "HOME=" consumer-home) process-environment))
+            (default-directory consumer-home)
+            (exit-code (call-process "emacs" nil output-buf nil "-Q" "--batch" "--eval" sub-code))
+            (output-str (with-current-buffer output-buf (buffer-string))))
+       (kill-buffer output-buf)
+       (ert-info ((format "EAF consumer subprocess output:\n%s" output-str))
+         (should (equal exit-code 0))
+         (should (string-match-p "EAF_CONSUMER_SUCCESS" output-str)))))))
 
 (defun elpaish-run-integration-tests-suite ()
   "Run the full ELPAish integration test suite."
