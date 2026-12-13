@@ -312,5 +312,33 @@ packed refs and linked worktrees."
             (should (equal "v0.2.0" (elpaish-ops-test--git dir "tag" "-l")))))
       (delete-directory tmp t))))
 
+(ert-deftest elpaish-ops-test-eaf-stream-status-and-rebuild ()
+  "`elpaish-ops-status' reports `:stream_versions' and `elpaish-ops-rebuild' supports `eaf'."
+  (let* ((tmp (make-temp-file "elpaish-ops-eaf-" t))
+         (eaf-repo (elpaish-ops-test--repo tmp "eafpkg"))
+         (std-repo (elpaish-ops-test--repo tmp "stdpkg"))
+         (elpaish-registry (make-hash-table :test #'equal))
+         (elpaish-output-dir (expand-file-name "public/" tmp))
+         (elpaish-sign-packages nil)
+         (elpaish-run-preflight nil))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "eafpkg.el" eaf-repo)
+            (insert ";;; eafpkg.el --- EAF pkg -*- lexical-binding: t; -*-\n(provide 'eafpkg)\n"))
+          (with-temp-file (expand-file-name "stdpkg.el" std-repo)
+            (insert ";;; stdpkg.el --- Std pkg -*- lexical-binding: t; -*-\n(provide 'stdpkg)\n"))
+          (elpaish-register-package 'eafpkg eaf-repo :branch "main" :streams '(eaf) :preflight-skip t)
+          (elpaish-register-package 'stdpkg std-repo :branch "main" :preflight-skip t)
+          (let ((res (elpaish-ops-rebuild :stream 'eaf)))
+            (should (equal (plist-get res :status) "ok"))
+            (should (equal (plist-get res :stream) "eaf"))
+            (should (equal (plist-get res :rebuilt) ["eafpkg"])))
+          (let* ((status (elpaish-ops-status))
+                 (pkgs (append (plist-get status :packages) nil))
+                 (eaf-rec (seq-find (lambda (p) (equal (plist-get p :package) "eafpkg")) pkgs)))
+            (should eaf-rec)
+            (should-not (equal (plist-get (plist-get eaf-rec :stream_versions) :eaf) "—"))))
+      (delete-directory tmp t))))
+
 (provide 'test-elpaish-ops)
 ;;; test-elpaish-ops.el ends here

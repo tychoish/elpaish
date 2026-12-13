@@ -186,16 +186,22 @@ directory; it defaults to a local-only lookup that never uses the network,
 (defun elpaish-ops--record (entry)
   "Return the status plist for ENTRY from `elpaish-ops-status-entries'."
   (pcase-let ((`(,recipe ,repo ,hash ,delta) entry))
-    (list :package (elpaish-recipe-name recipe)
-          :repository (if repo (abbreviate-file-name repo) "")
-          :exists (if repo t :json-false)
-          :current_hash (if hash (substring hash 0 (min 7 (length hash))) "N/A")
-          :built_hash (or (elpaish-recipe-built-hash recipe) "")
-          :delta (format "+%s" delta)
-          :behind (if (elpaish-ops--behind-p delta) t :json-false)
-          :snapshot_version (or (elpaish-recipe-built-version-snapshot recipe) "—")
-          :stable_version (or (elpaish-recipe-built-version-stable recipe) "—")
-          :staging_version (or (elpaish-recipe-built-version-staging recipe) "—"))))
+    (let ((stream-versions
+           (mapcan (lambda (st)
+                     (list (intern (concat ":" (symbol-name st)))
+                           (or (elpaish-recipe-version-for-stream recipe st) "—")))
+                   (elpaish-streams))))
+      (list :package (elpaish-recipe-name recipe)
+            :repository (if repo (abbreviate-file-name repo) "")
+            :exists (if repo t :json-false)
+            :current_hash (if hash (substring hash 0 (min 7 (length hash))) "N/A")
+            :built_hash (or (elpaish-recipe-built-hash recipe) "")
+            :delta (format "+%s" delta)
+            :behind (if (elpaish-ops--behind-p delta) t :json-false)
+            :snapshot_version (or (elpaish-recipe-built-version-snapshot recipe) "—")
+            :stable_version (or (elpaish-recipe-built-version-stable recipe) "—")
+            :staging_version (or (elpaish-recipe-built-version-staging recipe) "—")
+            :stream_versions stream-versions))))
 
 (defun elpaish-ops--ensure-recipes ()
   "Load the registered recipes if none are loaded yet."
@@ -240,11 +246,15 @@ PACKAGE (string or symbol) rebuilds one recipe with `elpaish-build-single'.
 BEHIND-ONLY rebuilds every recipe whose git HEAD is ahead of its archive,
 found with the same status pass as `elpaish-ops-status', and refreshes the
 indexes once.  Otherwise everything is rebuilt with `elpaish-build-all'.
-STREAM is `snapshot', `stable', `staging' or `all'.  Returns a plist
-with :status (\"ok\", \"partial_error\" or \"error\"), :stream, :rebuilt
-\(vector of names), :errors (vector of plists) and :count."
+STREAM is any registered stream (such as `snapshot', `stable',
+`staging', or `eaf') or `all'.  Returns a plist with :status (\"ok\",
+\"partial_error\" or \"error\"), :stream, :rebuilt (vector of names),
+:errors (vector of plists) and :count."
   (elpaish-ops--ensure-recipes)
-  (let* ((stream-sym (elpaish-ops--symbol (or stream 'snapshot)))
+  (let* ((stream-sym (elpaish-canonical-stream (or stream 'snapshot)))
+         (target-streams (if (eq stream-sym 'all)
+                             (elpaish-streams)
+                           (list stream-sym)))
          (name (and package (not (equal (elpaish-ops--name package) "all"))
                     (elpaish-ops--name package)))
          rebuilt errors)
@@ -257,28 +267,44 @@ with :status (\"ok\", \"partial_error\" or \"error\"), :stream, :rebuilt
             (push err errors)
           (push name rebuilt))))
      (behind-only
-      (dolist (entry (seq-filter (lambda (e)
-                                   (and (not (elpaish-recipe-disabled (car e)))
-                                        (elpaish-ops--behind-p (nth 3 e))))
-                                 (elpaish-ops-status-entries)))
-        (let* ((recipe (car entry))
-               (recipe-name (elpaish-recipe-name recipe)))
-          (if-let* ((err (elpaish-ops--condition-case-error
-                          recipe-name (lambda () (elpaish-build-package recipe stream-sym)))))
-              (push err errors)
-            (push recipe-name rebuilt))))
-      (when rebuilt
-        (elpaish-generate-archive-contents stream-sym)
-        (when (fboundp 'elpaish-generate-stream-index)
-          (elpaish-generate-stream-index stream-sym))))
+      (let ((touched-streams nil))
+        (dolist (entry (seq-filter (lambda (e)
+                                     (and (not (elpaish-recipe-disabled (car e)))
+                                          (elpaish-ops--behind-p (nth 3 e))))
+                                   (elpaish-ops-status-entries)))
+          (let* ((recipe (car entry))
+                 (recipe-name (elpaish-recipe-name recipe))
+                 (built-any nil))
+            (dolist (st target-streams)
+              (when (elpaish-recipe-allowed-in-stream-p recipe st)
+                (if-let* ((err (elpaish-ops--condition-case-error
+                                recipe-name
+                                (lambda () (elpaish-build-package recipe st)))))
+                    (push err errors)
+                  (setq built-any t)
+                  (cl-pushnew st touched-streams))))
+            (when built-any
+              (push recipe-name rebuilt))))
+        (dolist (st touched-streams)
+          (elpaish-generate-archive-contents st)
+          (when (fboundp 'elpaish-generate-stream-index)
+            (elpaish-generate-stream-index st)))))
      (t
       (if-let* ((err (elpaish-ops--condition-case-error
                       "all" (lambda () (elpaish-build-all stream-sym)))))
           (push err errors)
-        (setq rebuilt (nreverse (sort (mapcar #'elpaish-recipe-name
-                                              (seq-remove #'elpaish-recipe-disabled
-                                                          (hash-table-values elpaish-registry)))
-                                      #'string<))))))
+        (setq rebuilt
+              (nreverse
+               (sort
+                (mapcar #'elpaish-recipe-name
+                        (seq-filter
+                         (lambda (r)
+                           (and (not (elpaish-recipe-disabled r))
+                                (seq-some (lambda (st)
+                                            (elpaish-recipe-allowed-in-stream-p r st))
+                                          target-streams)))
+                         (hash-table-values elpaish-registry)))
+                #'string<))))))
     (let ((rebuilt (nreverse rebuilt))
           (errors (nreverse errors)))
       (list :status (cond ((and errors (null rebuilt)) "error")

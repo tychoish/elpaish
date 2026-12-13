@@ -16,6 +16,7 @@
 (require 'logx)
 
 (defvar elpaish-base-url)
+(declare-function elpaish-canonical-stream "elpaish" (stream))
 
 (defgroup elpaish-keyring nil
   "GPG Keyring and trust anchors for ELPAish package archives."
@@ -27,7 +28,11 @@
     ((or 'snapshot 'dev 'default 'tip 'main 'elpaish) 'snapshot)
     ((or 'stable 'release 'tag 'semver 'elpaish-stable) 'stable)
     ((or 'staging 'prerelease 'rc 'beta 'elpaish-staging) 'staging)
-    (_ 'snapshot)))
+    ((or 'eaf 'elpaish-eaf) 'eaf)
+    (_ (if (fboundp 'elpaish-canonical-stream)
+           (let ((canon (elpaish-canonical-stream stream)))
+             (if (eq canon 'all) 'snapshot canon))
+         'snapshot))))
 
 ;;;###autoload
 (defun elpaish-keyring-setup (&optional stream base-url)

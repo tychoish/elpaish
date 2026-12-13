@@ -2663,6 +2663,23 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
        (should (member "core/nested/b.py" collected))
        (should-not (member "core/nested/c.txt" collected))))))
 
+(ert-deftest elpaish-test-website-and-keyring-eaf ()
+  "Test website labels/cards/snippets and keyring resolution for `eaf'."
+  (should (equal (elpaish-website--stream-label 'eaf) "eaf"))
+  (let ((elpaish-base-url "https://example.com/elpaish/"))
+    (should (equal (elpaish-website--stream-url 'eaf) "https://example.com/elpaish/eaf/"))
+    (should (string-match-p "elpaish-eaf" (elpaish-website--stream-config-snippet 'eaf)))
+    (should (string-match-p "eaf/" (elpaish-website--package-archives-snippet)))
+    (should (assoc "eaf/" (elpaish-website--stream-cards))))
+  (should (eq (elpaish-keyring--canonical-stream 'eaf) 'eaf))
+  (should (eq (elpaish-keyring--canonical-stream 'elpaish-eaf) 'eaf))
+  (let ((package-archives nil)
+        (package-archive-contents '(t))
+        (elpaish-base-url "https://example.com/elpaish/"))
+    (elpaish-keyring-setup 'eaf)
+    (should (equal (cdr (assoc "eaf" package-archives))
+                   "https://example.com/elpaish/eaf/"))))
+
 (ert-deftest elpaish-test-setup-metadata-roundtrip ()
   "Test `:setup' and `:setup-manifest' round-trip in pkg.el and archive-contents."
   (elpaish-test-with-temp-env

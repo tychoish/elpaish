@@ -29,7 +29,7 @@
   "Shared Google Fonts `<link>' tags for `Source Sans 3' and `Source Code Pro'.")
 
 (defcustom elpaish-website-intro-text
-  "ELPAish provides continuously built, cryptographically signed Emacs Lisp package archives directly from upstream Git repositories. Archives are organized across three delivery streams: development snapshots, tagged stable releases, and pre-release staging candidates."
+  "ELPAish provides continuously built, cryptographically signed Emacs Lisp package archives directly from upstream Git repositories. Archives are organized across delivery streams: development snapshots, tagged stable releases, pre-release staging candidates, and opt-in extension channels."
   "Optional introductory text rendered on the landing page and catalog headers."
   :type '(choice (const :tag "None" nil) string)
   :group 'elpaish)
@@ -54,15 +54,20 @@
   '((snapshot . "snapshot")
     (stable . "stable")
     (staging . "staging")
+    (eaf . "eaf")
     (elpaish . "snapshot")
     (elpaish-stable . "stable")
-    (elpaish-staging . "staging"))
+    (elpaish-staging . "staging")
+    (elpaish-eaf . "eaf"))
   "Human-readable label for each package release stream.")
 
 (defun elpaish-website--stream-label (stream)
   "Return the human-readable catalog page label for STREAM."
-  (or (alist-get (elpaish-canonical-stream stream) elpaish-website--stream-labels)
-      (symbol-name stream)))
+  (let* ((canon (elpaish-canonical-stream stream))
+         (def (elpaish-stream-definition canon)))
+    (or (plist-get def :label)
+        (alist-get canon elpaish-website--stream-labels)
+        (symbol-name canon))))
 
 (defun elpaish-website--stream-url (stream)
   "Return the published catalog URL for STREAM under `elpaish-base-url'."
@@ -281,37 +286,45 @@ HEADING, DESCRIPTION, and BUTTON-LABEL are strings."
 (defun elpaish-website--stream-config-snippet (stream)
   "Return the `package-archives' registration snippet for STREAM."
   (let* ((canon (elpaish-canonical-stream stream))
-         (archive-name (pcase canon
-                         ('snapshot "elpaish-snapshot")
-                         ('stable "elpaish")
-                         ('staging "elpaish-staging")
-                         (_ (format "elpaish-%s" canon))))
+         (def (elpaish-stream-definition canon))
+         (archive-name (or (plist-get def :archive-name)
+                           (pcase canon
+                             ('snapshot "elpaish-snapshot")
+                             ('stable "elpaish")
+                             ('staging "elpaish-staging")
+                             (_ (format "elpaish-%s" canon)))))
          (url (elpaish-website--stream-url canon)))
     (format "(add-to-list 'package-archives '(\"%s\" . \"%s\") t)" archive-name url)))
 
-(defconst elpaish-website--stream-cards
-  '(("snapshot/" "Snapshot"
-     "Development builds with date-based versioning."
-     "Browse Snapshot Packages")
-    ("stable/" "Stable"
-     "Official release builds with semver tags. Packages without version tags are omitted."
-     "Browse Stable Packages")
-    ("staging/" "Staging"
-     "Pre-releases and git describe-derived versioning for integration tests."
-     "Browse Staging Packages"))
-  "PATH, HEADING, DESCRIPTION, and BUTTON-LABEL for each stream's landing card.")
+(defun elpaish-website--stream-cards ()
+  "Return card specs (PATH HEADING DESCRIPTION BUTTON) per stream."
+  (mapcar
+   (lambda (entry)
+     (let* ((canon (car entry))
+            (plist (cdr entry))
+            (label (or (plist-get plist :label) (symbol-name canon))))
+       (list (format "%s/" canon)
+             (or (plist-get plist :card-heading) (capitalize label))
+             (or (plist-get plist :card-description)
+                 (format "Packages published on the %s stream." label))
+             (or (plist-get plist :card-button)
+                 (format "Browse %s Packages" (capitalize label))))))
+   elpaish-stream-definitions))
 
 (defun elpaish-website--package-archives-snippet ()
   "Return the `package-archives' configuration snippet shown on the landing page."
-  (format (concat ";; Development snapshot stream:\n"
-                   "(add-to-list 'package-archives '(\"elpaish\" . \"%s\") t)\n\n"
-                   ";; Production stable release stream:\n"
-                   "(add-to-list 'package-archives '(\"elpaish-stable\" . \"%s\") t)\n\n"
-                   ";; Staging pre-release stream:\n"
-                   "(add-to-list 'package-archives '(\"elpaish-staging\" . \"%s\") t)")
-          (elpaish-website--stream-url 'snapshot)
-          (elpaish-website--stream-url 'stable)
-          (elpaish-website--stream-url 'staging)))
+  (mapconcat
+   (lambda (entry)
+     (let* ((canon (car entry))
+            (plist (cdr entry))
+            (heading (or (plist-get plist :card-heading) (symbol-name canon)))
+            (archive-name (or (plist-get plist :archive-name)
+                              (format "elpaish-%s" canon)))
+            (url (elpaish-website--stream-url canon)))
+       (format ";; %s stream:\n(add-to-list 'package-archives '(\"%s\" . \"%s\") t)"
+               heading archive-name url)))
+   elpaish-stream-definitions
+   "\n\n"))
 (defun elpaish-website--keyring-import-snippet ()
   "Return the GPG keyring import snippet shown on the landing page."
   (let ((pub-key-url (format "%s/elpaish.pub.asc" (string-remove-suffix "/" elpaish-base-url))))
@@ -359,9 +372,15 @@ for `package-check-signature' to actually verify anything."
                     (p nil "ELPAish is a toolkit for building (and a prototype application of) an Emacs Lisp package archive/repository. It manages recipe discovery, stream packaging, GPG subkey cryptographic signing, and static website publication without external build dependencies.")
                     (h2 nil "Release Streams")
                     (ul nil
-                        (li nil (strong nil "Snapshot: ") "Automated builds from the default branch head with date-based versioning (" (code nil "YYYYMMDD.HHMMSS") ").")
-                        (li nil (strong nil "Stable: ") "Official releases derived strictly from clean semver Git tags (" (code nil "vX.Y.Z") "). Packages without version tags are omitted.")
-                        (li nil (strong nil "Staging: ") "Pre-releases and git describe-derived versioning for integration tests."))
+                        ,@(mapcar
+                           (lambda (entry)
+                             (let* ((plist (cdr entry))
+                                    (heading (or (plist-get plist :card-heading)
+                                                 (symbol-name (car entry))))
+                                    (desc (or (plist-get plist :card-description)
+                                              "Release stream.")))
+                               `(li nil (strong nil ,(format "%s: " heading)) ,desc)))
+                           elpaish-stream-definitions))
                     (h2 nil "Security & Verification")
                     (p nil "Every package archive artifact and catalog index is signed with an isolated GPG subkey. Consumers can verify package integrity and authenticity using Emacs's built-in " (code nil "package.el") " keyring verification.")
                     ,@(when elpaish-website-license-info
@@ -398,7 +417,7 @@ for `package-check-signature' to actually verify anything."
                         `((p nil ,elpaish-website-intro-text)))
                     (div ((class . "stream-grid"))
                          ,@(mapcar (lambda (card) (apply #'elpaish-website--stream-card card))
-                                   elpaish-website--stream-cards))
+                                   (elpaish-website--stream-cards)))
                     (p nil "Add your preferred release stream to " (code nil "package-archives") " in your "
                        (code nil "init.el") ":")
                     (pre nil (code nil ,(elpaish-website--package-archives-snippet)))
@@ -441,7 +460,7 @@ OUTPUT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
   (interactive)
   (let ((target-root (or output-directory-path elpaish-output-dir)))
     (make-directory target-root t)
-    (dolist (stream elpaish-streams)
+    (dolist (stream (elpaish-streams))
       (let ((stream-dir (elpaish-stream-dir stream target-root)))
         (make-directory stream-dir t)
         (elpaish-generate-stream-index stream stream-dir)))
