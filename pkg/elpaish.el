@@ -63,8 +63,14 @@
 (require 'transient)
 
 (require 'elpaish-check)
-(require 'elpaish-install)
 (require 'elpaish-keyring)
+
+(declare-function elpaish-extract-header-requires "elpaish-recipes" (file))
+(declare-function elpaish-ensure-package-dependencies "elpaish-recipes" (recipe))
+(declare-function arch-elpa-install-packages "arch-elpa-bootstrap" (&rest args))
+(declare-function arch-elpa-upgrade-packages "arch-elpa-bootstrap" (&rest args))
+(declare-function arch-elpa-install-local-package "arch-elpa-bootstrap" (&rest args))
+(declare-function arch-elpa-install-local-packages "arch-elpa-bootstrap" (&rest args))
 
 
 (defgroup elpaish nil
@@ -952,8 +958,10 @@ Returns a list of invalid dependency symbols, or nil if all are valid."
                                      (main-file (expand-file-name
                                                  (if (string-suffix-p ".el" name) name (concat name ".el"))
                                                  repo-dir)))
-                           (when (and (file-exists-p main-file) (fboundp 'elpaish-install--extract-header-requires))
-                             (elpaish-install--extract-header-requires main-file))))))
+                           (when (file-exists-p main-file)
+                             (unless (fboundp 'elpaish-extract-header-requires)
+                               (require 'elpaish-recipes))
+                             (elpaish-extract-header-requires main-file))))))
          (invalid nil))
     (dolist (req reqs)
       (let ((dep-sym (if (consp req) (car req) req)))
@@ -1015,11 +1023,13 @@ Returns t if checks pass, nil if quarantined."
                                      (mapconcat #'symbol-name invalid-deps ", "))
                   :pkg (elpaish-recipe-name recipe) :invalid-deps invalid-deps)
             nil)
+        (unless (fboundp 'elpaish-ensure-package-dependencies)
+          (require 'elpaish-recipes))
         (dolist (r (hash-table-values elpaish-registry))
           (when (or (equal (elpaish-recipe-name r) (elpaish-recipe-name recipe))
                     (not (elpaish-recipe-disabled r))
                     (elpaish--local-repo-path r))
-            (elpaish-install-ensure-package-dependencies r)))
+            (elpaish-ensure-package-dependencies r)))
         (unless (featurep 'elpaish-check)
           (require 'elpaish-check nil t))
         (if (fboundp 'elpaish-check-package)
@@ -2137,14 +2147,21 @@ CALLBACK, if non-nil, is invoked with the result plist once ready."
             (when callback (funcall callback res))
             res))))))
 
+(defun elpaish--require-arch-elpa (fn)
+  "Ensure `arch-elpa-bootstrap' command or function FN is available."
+  (unless (fboundp fn)
+    (if (locate-library "arch-elpa-bootstrap")
+        (require 'arch-elpa-bootstrap)
+      (user-error "Operation `%s' requires `arch' (`arch-elpa-bootstrap')" fn))))
+
 ;;;###autoload
 (defun elpaish-test-server-upgrade (&rest args)
   "Upgrade configured packages against the local ELPAish test server.
 Temporarily prepends the local test server archive to `package-archives'
-with highest priority and delegates to `elpaish-install-upgrade-packages'.
+with highest priority and delegates to `arch-elpa-upgrade-packages'.
 
 When called interactively, a prefix argument forces synchronous execution.
-ARGS accepts all arguments supported by `elpaish-install-upgrade-packages',
+ARGS accepts all arguments supported by `arch-elpa-upgrade-packages',
 plus `:stream' (default `snapshot'), `:archive-name' (default
 \"elpaish-local\"), and `:url' to override the local archive URL."
   (interactive "P")
@@ -2165,6 +2182,7 @@ plus `:stream' (default `snapshot'), `:archive-name' (default
     (setq passthrough (nreverse passthrough))
     (unless (or url (elpaish-server-running-p))
       (user-error "ELPAish test server is not running; start it with `M-x elpaish-test-server'"))
+    (elpaish--require-arch-elpa #'arch-elpa-upgrade-packages)
     (let* ((local-url (or url (elpaish-test-server-url stream)))
            (local-archive (cons archive-name local-url))
            (package-archives (append (list local-archive) package-archives))
@@ -2173,8 +2191,8 @@ plus `:stream' (default `snapshot'), `:archive-name' (default
                     (and (boundp 'package-archive-priorities)
                          package-archive-priorities))))
       (if interactive-p
-          (elpaish-install-upgrade-packages :sync (not (null prefix-arg-val)))
-        (apply #'elpaish-install-upgrade-packages passthrough)))))
+          (arch-elpa-upgrade-packages :sync (not (null prefix-arg-val)))
+        (apply #'arch-elpa-upgrade-packages passthrough)))))
 
 ;;; Automated Rebuild Timer
 
@@ -2343,7 +2361,11 @@ If IDLE is non-nil, run rebuilds when Emacs is idle for INTERVAL."
 
 (declare-function elpaish-load-packages "elpaish-recipes" (&optional files))
 (declare-function elpaish-ops-status-entries "elpaish-ops" (&optional resolver))
-(declare-function elpaish-install-local-package "elpaish-install" (&optional package &key stream sync async delay confirm cleanup callback workers))
+
+(defun elpaish--call-arch-command (fn)
+  "Interactively invoke `arch-elpa-bootstrap' command FN."
+  (elpaish--require-arch-elpa fn)
+  (call-interactively fn))
 
 ;;;###autoload (autoload 'elpaish-menu "elpaish" nil t)
 (transient-define-prefix elpaish-menu ()
@@ -2373,10 +2395,14 @@ If IDLE is non-nil, run rebuilds when Emacs is idle for INTERVAL."
     ("k" "Export GPG keyring" elpaish-export-keyring)
     ("TKO" "Rotate GPG signing keys" elpaish-rotate-keys)]
    ["Package Operations"
-    ("im" "Install missing packages" elpaish-install-packages)
-    ("ip" "Install local package" elpaish-install-local-package)
-    ("ir" "Install local packages" elpaish-install-local-packages)
-    ("u" "Upgrade packages (background)" elpaish-install-upgrade-packages)]])
+    ("im" "Install missing packages"
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-install-packages)))
+    ("ip" "Install local package"
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-install-local-package)))
+    ("ir" "Install local packages"
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-install-local-packages)))
+    ("u" "Upgrade packages (background)"
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-upgrade-packages)))]])
 
 (provide 'elpaish)
 ;;; elpaish.el ends here

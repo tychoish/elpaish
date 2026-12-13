@@ -14,7 +14,6 @@
 (require 'subr-x)
 (require 'elpaish)
 (require 'elpaish-ops)
-(require 'elpaish-install)
 
 (defun elpaish-ops-test--git (dir &rest args)
   "Run git ARGS in DIR and return trimmed output, signaling on failure."
@@ -247,64 +246,6 @@ packed refs and linked worktrees."
         (let ((res (elpaish-ops-rebuild)))
           (should (equal (plist-get res :status) "error"))
           (should (= (plist-get res :count) 0)))))))
-
-;;;; Upgrade
-
-(ert-deftest elpaish-ops-test-upgrade-only-touches-candidates ()
-  "Upgrading everything processes only packages with newer versions."
-  (let* ((processed nil) (refreshed 0) (hook-ran 0)
-        (package-alist '((alpha) (beta) (gamma)))
-        (elpaish-ops-after-upgrade-hook (list (lambda () (cl-incf hook-ran)))))
-    (cl-letf (((symbol-function 'package-refresh-contents) (lambda (&rest _) (cl-incf refreshed)))
-              ((symbol-function 'elpaish-install--package-up-to-date-p)
-               (lambda (pkg &optional _) (eq pkg 'beta)))
-              ((symbol-function 'elpaish-install--process-package)
-               (lambda (pkg &optional _action _refresh)
-                 (push pkg processed)
-                 (pcase pkg
-                   ('alpha (list :status :upgraded :pkg pkg :from "1" :to "2"))
-                   ('gamma (list :status :failed :pkg pkg :error "no network")))))
-              ((symbol-function 'elpaish-ops--ensure-archives)
-               (lambda (refresh) (when refresh (package-refresh-contents)))))
-      (let ((res (elpaish-ops-upgrade :all t :refresh t)))
-        (should (equal (nreverse processed) '(alpha gamma)))
-        (should (= refreshed 1))
-        (should (= hook-ran 1))
-        (should (equal (plist-get res :status) "partial_error"))
-        (should (equal (plist-get (aref (plist-get res :upgraded) 0) :to) "2"))
-        (should (equal (plist-get (aref (plist-get res :failed) 0) :error) "no network"))))))
-
-(ert-deftest elpaish-ops-test-upgrade-named-packages-and-reinstall ()
-  "Named packages are processed as given; reinstall uses package-reinstall."
-  (let* ((package-alist '((alpha))) processed reinstalled (hook-ran 0)
-        (elpaish-ops-after-upgrade-hook (list (lambda () (cl-incf hook-ran)))))
-    (cl-letf (((symbol-function 'elpaish-ops--ensure-archives) #'ignore)
-              ((symbol-function 'elpaish-install--process-package)
-               (lambda (pkg &rest _) (push pkg processed) (list :status :up-to-date :pkg pkg)))
-              ((symbol-function 'package-reinstall)
-               (lambda (pkg) (push pkg reinstalled))))
-      (let ((res (elpaish-ops-upgrade :packages '("alpha"))))
-        (should (equal processed '(alpha)))
-        (should (= (plist-get res :up_to_date) 1))
-        (should (equal (plist-get res :upgraded) []))
-        (should (= hook-ran 0))
-        (should (equal (plist-get res :status) "ok")))
-      (let ((res (elpaish-ops-upgrade :packages '("alpha") :reinstall t)))
-        (should (equal reinstalled '(alpha)))
-        (should (equal (plist-get (aref (plist-get res :upgraded) 0) :status) "reinstalled"))
-        (should (= hook-ran 1))))))
-
-(ert-deftest elpaish-ops-test-upgrade-async-returns-immediately ()
-  "ASYNC hands the targets to the background pool and reports started."
-  (let (args)
-    (cl-letf (((symbol-function 'elpaish-ops--ensure-archives) #'ignore)
-              ((symbol-function 'elpaish-install--do-packages-async)
-               (lambda (&rest a) (setq args a))))
-      (let ((res (elpaish-ops-upgrade :packages '("alpha" "beta") :async t :pool-size 2)))
-        (should (equal (plist-get res :status) "started"))
-        (should (equal (plist-get res :packages) ["alpha" "beta"]))
-        (should (equal (car args) '(alpha beta)))
-        (should (= (plist-get (cdr args) :pool-size) 2))))))
 
 ;;;; Workflows and snippets
 

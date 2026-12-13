@@ -1,4 +1,4 @@
-;;; elpaish-ops.el --- Status, rebuild and upgrade operations for ELPAish -*- lexical-binding: t; -*-
+;;; elpaish-ops.el --- Status, rebuild and workflow operations for ELPAish -*- lexical-binding: t; -*-
 
 ;; Author: tychoish
 ;; Keywords: tools, package, elpa
@@ -7,18 +7,18 @@
 
 ;;; Commentary:
 ;;
-;; Programmatic, structured operations over the ELPAish registry and the
-;; locally installed packages.  Each returns a plist whose collections are
-;; vectors, so results serialize directly with `json-serialize'; they back
-;; the MCP tools, which `builder' hosts in `builder-elpaish'.
+;; Programmatic, structured operations over the ELPAish registry.
+;; Each returns a plist whose collections are vectors, so results serialize
+;; directly with `json-serialize'; they back the MCP tools, which `builder'
+;; hosts in `builder-elpaish'.
 ;;
 ;; - `elpaish-ops-status': per-recipe commit delta against the last build.
 ;; - `elpaish-ops-rebuild': rebuild one package, all of them, or only those
 ;;   behind their git HEAD.
-;; - `elpaish-ops-upgrade': upgrade installed packages, one, several or all.
 ;; - `elpaish-ops-workflow-run': dispatch a GitHub Actions workflow.
 ;; - `elpaish-ops-recipe-snippet': format a registration form.
 ;;
+;; Client package upgrades live in `arch-elpa-bootstrap' and `arch-mcp'.
 ;; Status is designed to be cheap: it never touches the network (a recipe
 ;; with no local checkout is reported as uncloned rather than cloned), reads
 ;; HEAD from the repository files instead of spawning git, and runs the
@@ -28,29 +28,17 @@
 
 (require 'cl-lib)
 (require 'map)
-(require 'package)
 (require 'seq)
 (require 'subr-x)
 (require 'elpaish)
 
-(declare-function elpaish-install--process-package "elpaish-install")
-(declare-function elpaish-install--package-up-to-date-p "elpaish-install")
-(declare-function elpaish-install--do-packages-async "elpaish-install")
 (declare-function elpaish-load-packages "elpaish-recipes")
 (declare-function magit-dash-gh-workflow-run "magit-dash-gh-actions")
 
 (defgroup elpaish-ops nil
-  "Programmatic ELPAish status, rebuild and upgrade operations."
+  "Programmatic ELPAish status, rebuild and workflow operations."
   :group 'elpaish
   :prefix "elpaish-ops-")
-
-(defcustom elpaish-ops-after-upgrade-hook nil
-  "Hook run after packages were installed or upgraded.
-Use it to flush a package quickstart file or similar.  When this hook is
-nil and `package-quickstart' is non-nil, `package-quickstart-refresh'
-runs instead."
-  :type 'hook
-  :group 'elpaish-ops)
 
 (defcustom elpaish-ops-github-owner nil
   "GitHub owner used by `elpaish-ops-recipe-snippet' for default URLs.
@@ -300,86 +288,6 @@ with :status (\"ok\", \"partial_error\" or \"error\"), :stream, :rebuilt
             :rebuilt (vconcat rebuilt)
             :errors (vconcat errors)
             :count (length rebuilt)))))
-
-;;;; Upgrade
-
-(defun elpaish-ops--installed-version (pkg)
-  "Return the installed version string of PKG, or nil."
-  (when-let* ((desc (cadr (assq pkg package-alist))))
-    (package-version-join (package-desc-version desc))))
-
-(defun elpaish-ops--ensure-archives (refresh)
-  "Initialize package.el and refresh archives once when REFRESH or empty."
-  (unless (bound-and-true-p package--initialized)
-    (package-initialize))
-  (when (or refresh (null package-archive-contents))
-    (package-refresh-contents)))
-
-(defun elpaish-ops--upgrade-one (pkg reinstall)
-  "Upgrade or reinstall PKG; return a result plist with :package and :status."
-  (let ((old (elpaish-ops--installed-version pkg)))
-    (condition-case err
-        (if reinstall
-            (progn (package-reinstall pkg)
-                   (list :package (symbol-name pkg) :status "reinstalled"
-                         :from old :to (elpaish-ops--installed-version pkg)))
-          (let ((res (elpaish-install--process-package pkg 'upgrade nil)))
-            (list :package (symbol-name pkg)
-                  :status (pcase (plist-get res :status)
-                            (:upgraded "upgraded")
-                            (:installed "installed")
-                            (:up-to-date "up-to-date")
-                            (_ "error"))
-                  :from (plist-get res :from) :to (plist-get res :to)
-                  :error (plist-get res :error))))
-      (error (list :package (symbol-name pkg) :status "error"
-                   :error (error-message-string err))))))
-
-(defun elpaish-ops--upgrade-candidates ()
-  "Return installed packages that have a newer version in the archives."
-  (require 'elpaish-install)
-  (seq-remove (lambda (pkg) (elpaish-install--package-up-to-date-p pkg 'upgrade))
-              (mapcar #'car package-alist)))
-
-;;;###autoload
-(cl-defun elpaish-ops-upgrade (&key packages all refresh reinstall async pool-size)
-  "Upgrade installed PACKAGES (names), or every upgradable package with ALL.
-Archives are refreshed at most once (when REFRESH is non-nil or none are
-loaded), and only packages with a newer archive version are touched.
-REINSTALL forces a reinstall of the named packages.  With ASYNC, hand the
-work to a background pool of POOL-SIZE workers and return immediately.
-Returns a plist: :status (\"ok\", \"partial_error\" or \"started\"),
-:upgraded (vector of plists with :package :from :to), :up_to_date (count),
-:failed (vector of plists with :package :error) and :elapsed_ms."
-  (require 'elpaish-install)
-  (let* ((start (float-time))
-         (names (mapcar #'elpaish-ops--symbol packages))
-         (targets (progn (elpaish-ops--ensure-archives refresh)
-                         (if (and names (not all))
-                             names
-                           (elpaish-ops--upgrade-candidates)))))
-    (if async
-        (progn (elpaish-install--do-packages-async
-                targets :action 'upgrade :refresh nil :pool-size (or pool-size 4))
-               (list :status "started" :packages (vconcat (mapcar #'symbol-name targets))))
-      (let (upgraded failed (current 0))
-        (dolist (pkg targets)
-          (let ((res (elpaish-ops--upgrade-one pkg reinstall)))
-            (pcase (plist-get res :status)
-              ((or "upgraded" "installed" "reinstalled") (push res upgraded))
-              ("up-to-date" (cl-incf current))
-              (_ (push res failed)))))
-        (when upgraded
-          (if elpaish-ops-after-upgrade-hook
-              (run-hooks 'elpaish-ops-after-upgrade-hook)
-            (when (and (bound-and-true-p package-quickstart)
-                       (fboundp 'package-quickstart-refresh))
-              (package-quickstart-refresh))))
-        (list :status (if failed "partial_error" "ok")
-              :upgraded (vconcat (nreverse upgraded))
-              :up_to_date current
-              :failed (vconcat (nreverse failed))
-              :elapsed_ms (round (* 1000 (- (float-time) start))))))))
 
 ;;;; Workflows
 
