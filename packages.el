@@ -29,7 +29,6 @@
  'annotated-completing-read
  (elpaish-recipe-path "https://github.com/tychoish/annotated-completing-read.git")
  :branch "main"
- :files '("annotated-completing-read.el")
  :test-dir "test"
  :summary "Annotated completing-read interface with aligned annotations"
  :url "https://github.com/tychoish/annotated-completing-read"
@@ -77,9 +76,6 @@
  :fork t
  :preflight-skip t ;; it's a fork -- yolo
  :branch "main"
- :files '("agent-shell-notifications.el"
-	  "agent-shell-notifications-alert.el"
-	  "agent-shell-notifications-libnotify.el")
  :summary "Alert/libnotify notifications for agent-shell"
  :url "https://github.com/tychoish/agent-shell-notifications"
  :keywords '("tools" "agent-shell"))
@@ -127,8 +123,6 @@
  :preflight-skip t ;; it's a fork -- yolo
  :branch "main"
  :test-dir "test"
- :files '("diff-review.el"
-	  "diff-review-magit.el")
  :summary "Review git diffs with inline changes, file tree sidebar, and viewed marks"
  :url "https://github.com/tychoish/diff-review"
  :keywords '("vc" "git" "tools"))
@@ -450,6 +444,16 @@
  :summary "Curated working contexts and reminders"
  :url "https://github.com/tychoish/stax.el"
  :keywords '("tools" "convenience"))
+
+(elpaish-register-package
+ 'systemctl
+ (elpaish-recipe-path "https://github.com/Stebalien/systemctl.el.git")
+ :mirror t
+ :preflight-skip t
+ :branch "master"
+ :summary "Control systemd over D-Bus"
+ :url "https://github.com/Stebalien/systemctl.el"
+ :keywords '("systemd" "unix" "tools"))
 
 (let ((eaf-file (expand-file-name
                  "eaf-packages.el"
