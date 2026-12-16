@@ -1118,6 +1118,30 @@ source's last commit time rather than the time of the build."
        (should artifact)
        (should (file-exists-p artifact))))))
 
+(ert-deftest elpaish-test-resolve-repo-path-reclones-when-origin-changes ()
+  "Test `elpaish--resolve-repo-path' replaces a cached clone whose origin URL changed."
+  (elpaish-test-with-temp-env
+   (let ((repo-a (expand-file-name "upstream-a" temp-dir))
+         (repo-b (expand-file-name "fork-b" temp-dir)))
+     (dolist (pair (list (cons repo-a "Upstream A")
+                         (cons repo-b "Fork B")))
+       (let ((dir (car pair)))
+         (elpaish-test-create-dummy-pkg dir "retargeted" "1.0.0" (cdr pair))
+         (elpaish--git-run dir "init" "-q" "-b" "main")
+         (elpaish--git-run dir "add" ".")
+         (elpaish--git-run dir "-c" "user.name=t" "-c" "user.email=t@example.org"
+                           "-c" "commit.gpgsign=false" "commit" "-q" "-m" "init")))
+     (cl-letf (((symbol-function 'elpaish--remote-url-p) (lambda (_) t)))
+       (elpaish-register-package 'retargeted repo-a :branch "main")
+       (let ((dir (elpaish--resolve-repo-path (gethash "retargeted" elpaish-registry))))
+         (should (equal (elpaish--git-string dir "remote" "get-url" "origin") repo-a))
+         (should (equal (elpaish--current-hash dir) (elpaish--current-hash repo-a))))
+       (clrhash elpaish--resolved-repo-path-cache)
+       (elpaish-register-package 'retargeted repo-b :branch "main")
+       (let ((dir (elpaish--resolve-repo-path (gethash "retargeted" elpaish-registry))))
+         (should (equal (elpaish--git-string dir "remote" "get-url" "origin") repo-b))
+         (should (equal (elpaish--current-hash dir) (elpaish--current-hash repo-b))))))))
+
 (ert-deftest elpaish-test-resolve-repo-path-errors-on-git-clone-failure ()
   "Test `elpaish--resolve-repo-path' signals an error when git clone fails."
   (elpaish-test-with-temp-env

@@ -563,6 +563,10 @@ unsuitable for status and up-to-date queries."
              (branch (or (elpaish-recipe-branch recipe) elpaish-default-branch))
              (pkg-dir (expand-file-name name elpaish-work-dir)))
         (make-directory elpaish-work-dir t)
+        (when (and (file-exists-p (expand-file-name ".git" pkg-dir))
+                   (not (equal (elpaish--git-string pkg-dir "remote" "get-url" "origin")
+                               repo-target)))
+          (delete-directory pkg-dir t))
         (if (file-exists-p (expand-file-name ".git" pkg-dir))
             (progn
               (elpaish--git-run pkg-dir "fetch" "--tags" "--force" "origin")
