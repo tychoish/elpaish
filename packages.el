@@ -132,6 +132,7 @@
  (elpaish-recipe-path "https://github.com/tychoish/sprite.git")
  :branch "main"
  :test-dir "test"
+ :requires '(logx)
  :summary "System process management, telemetry, and supervision interface"
  :url "https://github.com/tychoish/sprite"
  :keywords '("processes" "tools"))
