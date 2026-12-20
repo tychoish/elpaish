@@ -1272,8 +1272,11 @@ Returns t if checks pass, nil if quarantined."
                    (elpa-dirs (when (and (boundp 'package-user-dir)
                                          package-user-dir
                                          (file-directory-p package-user-dir))
-                                (seq-filter #'file-directory-p
-                                            (directory-files package-user-dir t "^[^.]" t))))
+                                (seq-filter (lambda (f)
+                                              (and (file-directory-p f)
+                                                   (not (member (file-name-nondirectory f)
+                                                                '("archives" "gnupg")))))
+                                            (directory-files package-user-dir t "^[^.]"))))
                    (extra-dirs (delete-dups (append sibling-dirs elpa-dirs)))
                    (tdir (elpaish-recipe-test-directory-path recipe))
                    (res (elpaish-check-package repo-dir

@@ -14,7 +14,9 @@
 (require 'cl-lib)
 (require 'compile)
 (require 'ert)
+(require 'lisp-mnt)
 (require 'logx)
+(require 'map)
 (require 'seq)
 (require 'subr-x)
 
@@ -309,6 +311,71 @@ Return cons (ERRORS . WARNINGS)."
         (push (expand-file-name p) dirs)))
     (delete-dups (nreverse dirs))))
 
+(defun elpaish-check--read-pkg-file-reqs (pkg-file)
+  "Return dependency symbols from `define-package' in PKG-FILE."
+  (when (file-exists-p pkg-file)
+    (with-temp-buffer
+      (insert-file-contents pkg-file)
+      (goto-char (point-min))
+      (let ((form (ignore-errors (read (current-buffer)))))
+        (when (and (listp form) (eq (car form) 'define-package))
+          (let ((reqs-arg (nth 4 form)))
+            (when (and (consp reqs-arg) (eq (car reqs-arg) 'quote))
+              (setq reqs-arg (cadr reqs-arg)))
+            (when (listp reqs-arg)
+              (mapcar (lambda (r) (if (consp r) (car r) r)) reqs-arg))))))))
+
+(defun elpaish-check--dir-package-reqs (dir pkg-sym)
+  "Return dependency package symbols declared in DIR for PKG-SYM."
+  (or (elpaish-check--read-pkg-file-reqs
+       (expand-file-name (format "%s-pkg.el" pkg-sym) dir))
+      (let ((main-file (expand-file-name (format "%s.el" pkg-sym) dir)))
+        (when (file-exists-p main-file)
+          (with-temp-buffer
+            (insert-file-contents main-file)
+            (when-let* ((reqs-str (lm-header "package-requires"))
+                        (reqs (ignore-errors (read reqs-str))))
+              (when (listp reqs)
+                (mapcar (lambda (r) (if (consp r) (car r) r)) reqs))))))))
+
+(defun elpaish-check--order-autoloads (dirs)
+  "Return autoload files under DIRS ordered so dependencies load first.
+Each file's declared package dependencies are loaded before the package
+itself, preserving input order for unrelated packages."
+  (let ((entries nil)
+        (by-pkg (make-hash-table :test #'eq))
+        (visiting (make-hash-table :test #'equal))
+        (visited (make-hash-table :test #'equal))
+        (ordered nil))
+    (dolist (dir dirs)
+      (when (and (stringp dir) (file-directory-p dir))
+        (when-let* ((auto-file (car (directory-files dir t "-autoloads\\.el\\'"))))
+          (when (file-exists-p auto-file)
+            (let* ((pkg-name (string-remove-suffix "-autoloads.el"
+                                                   (file-name-nondirectory auto-file)))
+                   (pkg-sym (intern pkg-name))
+                   (deps (elpaish-check--dir-package-reqs dir pkg-sym))
+                   (entry (list auto-file pkg-sym deps)))
+              (push entry entries)
+              (setf (map-elt by-pkg pkg-sym)
+                    (append (map-elt by-pkg pkg-sym) (list entry))))))))
+    (setq entries (nreverse entries))
+    (cl-labels ((visit (entry)
+                  (let ((auto-file (nth 0 entry))
+                        (deps (nth 2 entry)))
+                    (unless (or (map-elt visited auto-file)
+                                (map-elt visiting auto-file))
+                      (setf (map-elt visiting auto-file) t)
+                      (dolist (dep deps)
+                        (dolist (dep-entry (map-elt by-pkg dep))
+                          (visit dep-entry)))
+                      (setf (map-elt visiting auto-file) nil)
+                      (setf (map-elt visited auto-file) t)
+                      (push auto-file ordered)))))
+      (dolist (entry entries)
+        (visit entry)))
+    (nreverse ordered)))
+
 (defun elpaish-check--ert (test-files pkg-name verbose extra-load-path &optional pkg-files)
   "Run ERT on TEST-FILES for PKG-NAME in an isolated Emacs process.
 PKG-FILES and TEST-FILES are loaded with EXTRA-LOAD-PATH.
@@ -323,11 +390,11 @@ VERBOSE enables logging.  Return list of error strings."
     (dolist (dir (delete-dups (append extra-load-path
                                     (seq-map #'file-name-directory test-files))))
       (when (and (stringp dir) (file-directory-p dir))
-        (push (expand-file-name dir) load-dirs)
-        (let ((auto-file (car (directory-files dir t "-autoloads\\.el\\'"))))
-          (when (and auto-file (file-exists-p auto-file))
-            (push "-l" load-args)
-            (push auto-file load-args)))))
+        (push (expand-file-name dir) load-dirs)))
+    (setq load-dirs (delete-dups (nreverse load-dirs)))
+    (dolist (auto-file (elpaish-check--order-autoloads load-dirs))
+      (push "-l" load-args)
+      (push auto-file load-args))
     (push "-l" load-args)
     (push "server" load-args)
     (dolist (pf pkg-files)
@@ -341,7 +408,7 @@ VERBOSE enables logging.  Return list of error strings."
                 (let* ((selector (format "\\`%s" (regexp-quote pkg-name)))
                (args (append (list "-Q" "--batch" "--eval"
                                    (format "(setq user-emacs-directory %S load-prefer-newer t load-path (append '%S load-path))"
-                                           work-dir (nreverse load-dirs))
+                                           work-dir load-dirs)
                                    "-l" "cl-lib")
                              load-args
                              (list "--eval"

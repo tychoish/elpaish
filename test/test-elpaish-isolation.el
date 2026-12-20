@@ -68,5 +68,35 @@
           (should-not (elpaish-check--ert (list test-file helper) "testpkg" nil nil)))
       (delete-directory root t))))
 
+(ert-deftest elpaish-test-ert-orders-autoloads-by-dependencies ()
+  "Autoload files load after their declared dependencies regardless of dir order."
+  (let* ((root (make-temp-file "elpaish-autoload-order-" t))
+         (dep-dir (expand-file-name "alpha-consumer-1.0" root))
+         (base-dir (expand-file-name "zeta-provider-1.0" root))
+         (test-file (expand-file-name "test-fixture.el" root)))
+    (unwind-protect
+        (progn
+          (make-directory dep-dir)
+          (make-directory base-dir)
+          (with-temp-file (expand-file-name "zeta-provider-pkg.el" base-dir)
+            (insert "(define-package \"zeta-provider\" \"1.0\" \"Base\" nil)\n"))
+          (with-temp-file (expand-file-name "zeta-provider.el" base-dir)
+            (insert "(defvar zeta-provider-registered nil)\n"
+                    "(defun zeta-provider-register (v) (push v zeta-provider-registered))\n"
+                    "(provide 'zeta-provider)\n"))
+          (with-temp-file (expand-file-name "zeta-provider-autoloads.el" base-dir)
+            (insert "(autoload 'zeta-provider-register \"zeta-provider\")\n"))
+          (with-temp-file (expand-file-name "alpha-consumer-pkg.el" dep-dir)
+            (insert "(define-package \"alpha-consumer\" \"1.0\" \"Consumer\" '((zeta-provider \"1.0\")))\n"))
+          (with-temp-file (expand-file-name "alpha-consumer-autoloads.el" dep-dir)
+            (insert "(zeta-provider-register 'from-consumer)\n"))
+          (with-temp-file test-file
+            (insert "(require 'ert)\n"
+                    "(ert-deftest testpkg/autoload-order ()\n"
+                    "  (should (equal zeta-provider-registered '(from-consumer))))\n"))
+          (should-not (elpaish-check--ert
+                       (list test-file) "testpkg" nil (list dep-dir base-dir))))
+      (delete-directory root t))))
+
 (provide 'test-elpaish-isolation)
 ;;; test-elpaish-isolation.el ends here
