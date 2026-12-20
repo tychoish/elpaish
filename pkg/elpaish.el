@@ -1269,14 +1269,7 @@ Returns t if checks pass, nil if quarantined."
                                         (expand-file-name rel local)
                                       local))))
                               (hash-table-values elpaish-registry)))
-                   (elpa-dirs (when (and (boundp 'package-user-dir)
-                                         package-user-dir
-                                         (file-directory-p package-user-dir))
-                                (seq-filter (lambda (f)
-                                              (and (file-directory-p f)
-                                                   (not (member (file-name-nondirectory f)
-                                                                '("archives" "gnupg")))))
-                                            (directory-files package-user-dir t "^[^.]"))))
+                   (elpa-dirs (elpaish-check--installed-package-dirs name))
                    (extra-dirs (delete-dups (append sibling-dirs elpa-dirs)))
                    (tdir (elpaish-recipe-test-directory-path recipe))
                    (res (elpaish-check-package repo-dir

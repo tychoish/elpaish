@@ -293,8 +293,18 @@ Return cons (ERRORS . WARNINGS)."
         (kill-buffer byte-compile-log-buffer)))
     (cons (nreverse errs) (nreverse warns))))
 
-(defun elpaish-check--installed-package-dirs ()
-  "Return list of load-path dirs for packages in `package-user-dir'."
+(defun elpaish-check--dir-belongs-to-package-p (dir pkg-name)
+  "Return non-nil when installed directory DIR belongs to PKG-NAME."
+  (when (and pkg-name (not (string-empty-p pkg-name)))
+    (let ((base (file-name-nondirectory (directory-file-name dir))))
+      (or (string= base pkg-name)
+          (file-exists-p (expand-file-name (format "%s-autoloads.el" pkg-name) dir))
+          (file-exists-p (expand-file-name (format "%s-pkg.el" pkg-name) dir))
+          (string-match-p (format "\\`%s-[0-9]" (regexp-quote pkg-name)) base)))))
+
+(defun elpaish-check--installed-package-dirs (&optional exclude-pkg)
+  "Return list of `load-path' dirs for packages in `package-user-dir'.
+When EXCLUDE-PKG is non-nil, omit directories belonging to EXCLUDE-PKG."
   (let ((dirs nil)
         (user-dir (and (boundp 'package-user-dir)
                        (stringp package-user-dir)
@@ -303,11 +313,13 @@ Return cons (ERRORS . WARNINGS)."
     (when user-dir
       (dolist (f (directory-files user-dir t "^[^.]"))
         (when (and (file-directory-p f)
-                   (not (member (file-name-nondirectory f) '("archives" "gnupg"))))
+                   (not (member (file-name-nondirectory f) '("archives" "gnupg")))
+                   (not (elpaish-check--dir-belongs-to-package-p f exclude-pkg)))
           (push (expand-file-name f) dirs))))
     (dolist (p load-path)
       (when (and p (stringp p) (file-directory-p p)
-                 user-dir (string-prefix-p user-dir (expand-file-name p)))
+                 user-dir (string-prefix-p user-dir (expand-file-name p))
+                 (not (elpaish-check--dir-belongs-to-package-p p exclude-pkg)))
         (push (expand-file-name p) dirs)))
     (delete-dups (nreverse dirs))))
 
@@ -473,7 +485,7 @@ byte-compilation and tests."
          (test-files (elpaish-check--find-test-files package-dir test-dir))
          (pkg-load-dirs (delete-dups (append (list package-dir)
                                              extra-load-path
-                                             (elpaish-check--installed-package-dirs))))
+                                             (elpaish-check--installed-package-dirs pkg-name-str))))
          (all-errors nil)
          (all-warnings nil))
     (unless (or (memq 'all skip-list) (null pkg-files))

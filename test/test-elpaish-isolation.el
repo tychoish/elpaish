@@ -98,5 +98,47 @@
                        (list test-file) "testpkg" nil (list dep-dir base-dir))))
       (delete-directory root t))))
 
+(ert-deftest elpaish-test-check-package-excludes-installed-self ()
+  "Preflight skips installed copies of the package under test."
+  (let* ((root (make-temp-file "elpaish-exclude-self-" t))
+         (elpa-dir (expand-file-name "elpa" root))
+         (old-self-dir (expand-file-name "demo-20261216.100654" elpa-dir))
+         (other-dir (expand-file-name "demo-extra-1.0" elpa-dir))
+         (checkout-dir (expand-file-name "demo.el" root))
+         (test-dir (expand-file-name "test" checkout-dir)))
+    (unwind-protect
+        (progn
+          (make-directory old-self-dir t)
+          (make-directory other-dir t)
+          (make-directory test-dir t)
+          (with-temp-file (expand-file-name "demo-pkg.el" old-self-dir)
+            (insert "(define-package \"demo\" \"20261216.100654\" \"Old\" nil)\n"))
+          (with-temp-file (expand-file-name "demo-autoloads.el" old-self-dir)
+            (insert "(defvar demo-map (let ((m (make-sparse-keymap))) m))\n"))
+          (with-temp-file (expand-file-name "demo-extra-pkg.el" other-dir)
+            (insert "(define-package \"demo-extra\" \"1.0\" \"Other\" nil)\n"))
+          (with-temp-file (expand-file-name "demo-extra-autoloads.el" other-dir)
+            (insert "(defvar demo-extra-loaded t)\n"))
+          (with-temp-file (expand-file-name "demo.el" checkout-dir)
+            (insert ";;; demo.el --- Demo package -*- lexical-binding: t; -*-\n"
+                    ";; Version: 0.1.0\n"
+                    ";; Package-Requires: ((emacs \"29.1\"))\n"
+                    ";;; Commentary:\n;; Demo.\n;;; Code:\n"
+                    "(defvar demo-map (let ((m (make-sparse-keymap))) (define-key m \"P\" #'ignore) m))\n"
+                    "(provide 'demo)\n"
+                    ";;; demo.el ends here\n"))
+          (with-temp-file (expand-file-name "test-demo.el" test-dir)
+            (insert "(require 'ert)\n"
+                    "(require 'demo)\n"
+                    "(ert-deftest demo/keymap-and-sibling ()\n"
+                    "  (should (eq (lookup-key demo-map \"P\") #'ignore))\n"
+                    "  (should (bound-and-true-p demo-extra-loaded)))\n"))
+          (let ((package-user-dir elpa-dir))
+            (should (plist-get (elpaish-check-package
+                                checkout-dir
+                                :skip-checks '(checkdoc package-lint))
+                               :passed))))
+      (delete-directory root t))))
+
 (provide 'test-elpaish-isolation)
 ;;; test-elpaish-isolation.el ends here
