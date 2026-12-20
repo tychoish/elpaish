@@ -2761,5 +2761,72 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
            (elpaish-packages-files '("packages.el")))
        (should (equal (elpaish-find-packages-files) (list custom-file)))))))
 
+(ert-deftest elpaish-test-preflight-skips-uncloned-remote-siblings ()
+  "Preflight does not clone or fail on unrelated remote recipes in registry."
+  (elpaish-test-with-temp-env
+   (let ((pkg-dir (expand-file-name "local-pkg" temp-dir))
+         (cloned nil)
+         (elpaish-run-preflight t))
+     (elpaish-test-create-dummy-pkg pkg-dir "local-pkg" "1.0.0" "Local Pkg")
+     (let ((local-rec (elpaish-register-package 'local-pkg pkg-dir :preflight-skip '(checkdoc))))
+       (elpaish-register-package 'eaf "https://example.com/eaf.git" :streams '(eaf))
+       (cl-letf (((symbol-function 'elpaish--resolve-repo-path-1)
+                  (lambda (r)
+                    (when (equal (elpaish-recipe-name r) "eaf")
+                      (push "eaf" cloned)
+                      (error "git clone eaf failed"))
+                    pkg-dir))
+                 ((symbol-function 'elpaish-check-package)
+                  (lambda (&rest _) (list :passed t :errors nil))))
+         (should (elpaish-preflight-package local-rec))
+         (should-not cloned))))))
+
+(ert-deftest elpaish-test-resolve-repo-path-cleans-partial-clone-dirs ()
+  "Partial non-git directory is cleaned before clone and after clone failure."
+  (elpaish-test-with-temp-env
+   (let* ((elpaish-work-dir (expand-file-name "repos/" temp-dir))
+          (pkg-dir (expand-file-name "broken" elpaish-work-dir))
+          (rec (elpaish-register-package 'broken "https://example.com/broken.git")))
+     (make-directory pkg-dir t)
+     (with-temp-file (expand-file-name "leftover" pkg-dir) (insert "stale"))
+     (cl-letf (((symbol-function 'elpaish--git-run)
+                (lambda (_dir &rest args)
+                  (when (equal (car args) "clone")
+                    (should-not (file-exists-p pkg-dir))
+                    (make-directory pkg-dir t)
+                    (error "git clone failed")))))
+       (should-error (elpaish--resolve-repo-path-1 rec))
+       (should-not (file-exists-p pkg-dir))))))
+
+(ert-deftest elpaish-test-async-build-package-form-isolates-worker-state ()
+  "Worker build form isolates `elpaish-work-dir', caches, and registry."
+  (elpaish-test-with-temp-env
+   (let* ((repo (expand-file-name "repo" temp-dir))
+          (staging-dir (expand-file-name "staging" temp-dir))
+          (global-work (expand-file-name "global-repos/" temp-dir))
+          (elpaish-work-dir global-work)
+          (elpaish-registry (make-hash-table :test 'equal))
+          (seen-work-dir nil)
+          (seen-default-dir nil))
+     (elpaish-test-create-dummy-pkg repo "iso-pkg" "1.0" "Isolated Pkg")
+     (let ((rec (elpaish-register-package 'iso-pkg repo :preflight-skip t)))
+       (cl-letf (((symbol-function 'elpaish-build-package)
+                  (lambda (r _stream out-dir)
+                    (setq seen-work-dir elpaish-work-dir
+                          seen-default-dir default-directory)
+                    (make-directory out-dir t)
+                    (let ((art (expand-file-name (format "%s-1.0.el" (elpaish-recipe-name r)) out-dir)))
+                      (with-temp-file art (insert ";; ok\n"))
+                      art))))
+         (let ((elpaish-registry (make-hash-table :test 'equal)))
+           (let ((res (eval (elpaish-async--build-package-form
+                             'iso-pkg 'snapshot staging-dir nil nil (list rec))
+                            t)))
+             (should (eq (plist-get res :status) :ok))
+             (should (equal seen-work-dir (expand-file-name "repos/" staging-dir)))
+             (should (equal seen-default-dir (file-name-as-directory (expand-file-name staging-dir))))
+             (should (equal elpaish-work-dir global-work))
+             (should (zerop (hash-table-count elpaish-registry))))))))))
+
 (provide 'test-elpaish)
 ;;; test-elpaish.el ends here
