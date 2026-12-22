@@ -102,6 +102,28 @@ packed refs and linked worktrees."
         (should (equal (alist-get i results) "1")))
       (should (null (alist-get 'bad results))))))
 
+(ert-deftest elpaish-ops-test-git-parallel-async-returns-immediately ()
+  "Async git runner returns before completion and collects all results."
+  (elpaish-ops-test--with-registry tmp
+    (let* ((repo (elpaish-ops-test--repo tmp "repo"))
+           (elpaish-parallel-jobs 2)
+           (jobs (append (mapcar (lambda (i) (list i repo "rev-list" "--count" "HEAD"))
+                                 (number-sequence 1 4))
+                         (list (list 'bad repo "rev-list" "--count" "nosuchref..HEAD"))))
+           (done nil)
+           (results nil)
+           (deadline (+ (float-time) 10)))
+      (elpaish-ops--git-parallel-async
+       jobs (lambda (res) (setq results res done t)))
+      (should-not done)
+      (while (and (not done) (< (float-time) deadline))
+        (accept-process-output nil 0.01))
+      (should done)
+      (should (= (length results) 5))
+      (dolist (i (number-sequence 1 4))
+        (should (equal (alist-get i results) "1")))
+      (should (null (alist-get 'bad results))))))
+
 ;;;; Status
 
 (ert-deftest elpaish-ops-test-status-reports-deltas ()

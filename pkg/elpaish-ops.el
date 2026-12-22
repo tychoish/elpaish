@@ -105,46 +105,93 @@ Nil means the owner part of `elpaish-github-repo-slug'."
   (or (and (null source-dir-rel) (elpaish-ops--head-hash repo))
       (elpaish--current-hash repo source-dir-rel)))
 
+(defun elpaish-ops--git-parallel-async (jobs callback)
+  "Run git JOBS concurrently without blocking; call CALLBACK with results.
+Each job is (KEY DIRECTORY ARG...).  RESULTS is an alist of (KEY . OUTPUT)
+where OUTPUT is trimmed stdout, or nil when git failed or timed out.
+At most `elpaish-parallel-jobs' run at once."
+  (let ((pending jobs)
+        (running 0)
+        (limit (max 1 (bound-and-true-p elpaish-parallel-jobs)))
+        (procs nil)
+        (results nil)
+        (done nil)
+        (timer nil))
+    (cl-labels
+        ((finish ()
+           (unless done
+             (setq done t)
+             (when (timerp timer)
+               (cancel-timer timer)
+               (setq timer nil))
+             (dolist (entry procs)
+               (when (process-live-p (car entry))
+                 (delete-process (car entry)))
+               (when (buffer-live-p (cdr entry))
+                 (kill-buffer (cdr entry))))
+             (setq procs nil)
+             (funcall callback results)))
+         (start ()
+           (while (and (not done) pending (< running limit))
+             (pcase-let* ((`(,key ,dir . ,args) (pop pending))
+                          (buf (generate-new-buffer " *elpaish-git*"))
+                          (default-directory (file-name-as-directory dir))
+                          (proc nil))
+               (cl-incf running)
+               (condition-case nil
+                   (progn
+                     (setq proc
+                           (make-process
+                            :name "elpaish-git" :buffer buf
+                            :noquery t :connection-type 'pipe
+                            :command (cons "git" args)
+                            :sentinel
+                            (lambda (p _event)
+                              (when (and (not done)
+                                         (memq (process-status p) '(exit signal)))
+                                (push (cons key
+                                            (and (zerop (process-exit-status p))
+                                                 (buffer-live-p buf)
+                                                 (string-trim
+                                                  (with-current-buffer buf
+                                                    (buffer-string)))))
+                                      results)
+                                (when (buffer-live-p buf) (kill-buffer buf))
+                                (setq procs (assq-delete-all p procs))
+                                (cl-decf running)
+                                (if (and (null pending) (zerop running))
+                                    (finish)
+                                  (start))))))
+                     (push (cons proc buf) procs))
+                 (error
+                  (when (buffer-live-p buf) (kill-buffer buf))
+                  (push (cons key nil) results)
+                  (cl-decf running))))))
+         (kick ()
+           (start)
+           (when (and (not done) (null pending) (zerop running))
+             (finish))))
+      (if (null jobs)
+          (funcall callback nil)
+        (setq timer (run-at-time 60 nil #'finish))
+        (kick)))))
+
 (defun elpaish-ops--git-parallel (jobs)
   "Run git JOBS concurrently and return an alist of (KEY . OUTPUT).
 Each job is (KEY DIRECTORY ARG...).  OUTPUT is the trimmed stdout, or nil
 when git failed.  At most `elpaish-parallel-jobs' run at once."
-  (let ((pending jobs)
-        (running 0)
-        (limit (max 1 (bound-and-true-p elpaish-parallel-jobs)))
-        (deadline (+ (float-time) 60))
-        results)
-    (cl-labels
-        ((start ()
-           (while (and pending (< running limit))
-             (pcase-let* ((`(,key ,dir . ,args) (pop pending))
-                          (buf (generate-new-buffer " *elpaish-git*"))
-                          (default-directory (file-name-as-directory dir)))
-               (cl-incf running)
-               (make-process
-                :name "elpaish-git" :buffer buf :noquery t :connection-type 'pipe
-                :command (cons "git" args)
-                :sentinel (lambda (proc _event)
-                            (when (memq (process-status proc) '(exit signal))
-                              (push (cons key (and (zerop (process-exit-status proc))
-                                                   (string-trim
-                                                    (with-current-buffer buf (buffer-string)))))
-                                    results)
-                              (kill-buffer buf)
-                              (cl-decf running)
-                              (start))))))))
-      (start)
-      (while (and (or pending (> running 0)) (< (float-time) deadline))
-        (accept-process-output nil 0.01)))
+  (let ((done nil)
+        (results nil)
+        (deadline (+ (float-time) 60)))
+    (elpaish-ops--git-parallel-async
+     jobs
+     (lambda (res) (setq results res done t)))
+    (while (and (not done) (< (float-time) deadline))
+      (accept-process-output nil 0.01))
     results))
 
-(defun elpaish-ops-status-entries (&optional resolver)
-  "Return one status entry per registered recipe, sorted by name.
-Each entry is (RECIPE REPO CURRENT-HASH DELTA) where REPO is nil when the
-recipe has no checkout and DELTA is \"New\", a commit count string, or
-\"Uncloned\".  RESOLVER is a function from a recipe to its repository
-directory; it defaults to a local-only lookup that never uses the network,
-`elpaish--resolve-repo-path' clones and fetches."
+(defun elpaish-ops--status-prep (resolver)
+  "Gather local status entries and pending git jobs using RESOLVER."
   (let* ((resolver (or resolver #'elpaish-ops--local-repo))
          (recipes (seq-sort-by #'elpaish-recipe-name #'string<
                                (hash-table-values elpaish-registry)))
@@ -161,23 +208,45 @@ directory; it defaults to a local-only lookup that never uses the network,
                                     "New"))
                              rel)))
                    recipes))
-         (counts (elpaish-ops--git-parallel
-                  (delq nil
-                        (mapcar
-                         (lambda (entry)
-                           (pcase-let ((`(,recipe ,repo ,_hash ,delta ,rel) entry))
-                             (unless delta
-                               `(,(elpaish-recipe-name recipe) ,repo "rev-list" "--count"
-                                 ,(concat (elpaish-recipe-built-hash recipe) "..HEAD")
-                                 ,@(and rel (list "--" rel))))))
-                         entries)))))
-    (mapcar (lambda (entry)
-              (pcase-let ((`(,recipe ,repo ,hash ,delta ,_rel) entry))
-                (list recipe repo hash
-                      (or delta
-                          (alist-get (elpaish-recipe-name recipe) counts nil nil #'equal)
-                          "0"))))
-            entries)))
+         (jobs (delq nil
+                     (mapcar
+                      (lambda (entry)
+                        (pcase-let ((`(,recipe ,repo ,_hash ,delta ,rel) entry))
+                          (unless delta
+                            `(,(elpaish-recipe-name recipe) ,repo "rev-list" "--count"
+                              ,(concat (elpaish-recipe-built-hash recipe) "..HEAD")
+                              ,@(and rel (list "--" rel))))))
+                      entries))))
+    (cons entries jobs)))
+
+(defun elpaish-ops--merge-status-counts (entries counts)
+  "Combine status ENTRIES with git rev-list COUNTS alist."
+  (mapcar (lambda (entry)
+            (pcase-let ((`(,recipe ,repo ,hash ,delta ,_rel) entry))
+              (list recipe repo hash
+                    (or delta
+                        (alist-get (elpaish-recipe-name recipe) counts nil nil #'equal)
+                        "0"))))
+          entries))
+
+(defun elpaish-ops-status-entries-async (callback &optional resolver)
+  "Compute status entries asynchronously and pass them to CALLBACK.
+See `elpaish-ops-status-entries' for entry format and RESOLVER."
+  (pcase-let ((`(,entries . ,jobs) (elpaish-ops--status-prep resolver)))
+    (elpaish-ops--git-parallel-async
+     jobs
+     (lambda (counts)
+       (funcall callback (elpaish-ops--merge-status-counts entries counts))))))
+
+(defun elpaish-ops-status-entries (&optional resolver)
+  "Return one status entry per registered recipe, sorted by name.
+Each entry is (RECIPE REPO CURRENT-HASH DELTA) where REPO is nil when the
+recipe has no checkout and DELTA is \"New\", a commit count string, or
+\"Uncloned\".  RESOLVER is a function from a recipe to its repository
+directory; it defaults to a local-only lookup that never uses the network,
+`elpaish--resolve-repo-path' clones and fetches."
+  (pcase-let ((`(,entries . ,jobs) (elpaish-ops--status-prep resolver)))
+    (elpaish-ops--merge-status-counts entries (elpaish-ops--git-parallel jobs))))
 
 (defun elpaish-ops--behind-p (delta)
   "Return non-nil if DELTA (see `elpaish-ops-status-entries') means behind HEAD."
