@@ -18,7 +18,7 @@
 ;; - `elpaish-ops-workflow-run': dispatch a GitHub Actions workflow.
 ;; - `elpaish-ops-recipe-snippet': format a registration form.
 ;;
-;; Client package upgrades live in `arch-elpa-bootstrap' and `arch-mcp'.
+;; Client package upgrades live in `arch-elp-bootstrap' and `arch-mcp'.
 ;; Status is designed to be cheap: it never touches the network (a recipe
 ;; with no local checkout is reported as uncloned rather than cloned), reads
 ;; HEAD from the repository files instead of spawning git, and runs the

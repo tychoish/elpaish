@@ -67,10 +67,10 @@
 
 (declare-function elpaish-extract-header-requires "elpaish-recipes" (file))
 (declare-function elpaish-ensure-package-dependencies "elpaish-recipes" (recipe))
-(declare-function arch-elpa-install-packages "arch-elpa-bootstrap" (&rest args))
-(declare-function arch-elpa-upgrade-packages "arch-elpa-bootstrap" (&rest args))
-(declare-function arch-elpa-install-local-package "arch-elpa-bootstrap" (&rest args))
-(declare-function arch-elpa-install-local-packages "arch-elpa-bootstrap" (&rest args))
+(declare-function arch-elp-install-packages "arch-elp-bootstrap" (&rest args))
+(declare-function arch-elp-upgrade-packages "arch-elp-bootstrap" (&rest args))
+(declare-function arch-elp-install-local-package "arch-elp-bootstrap" (&rest args))
+(declare-function arch-elp-install-local-packages "arch-elp-bootstrap" (&rest args))
 
 
 (defgroup elpaish nil
@@ -2386,21 +2386,21 @@ CALLBACK, if non-nil, is invoked with the result plist once ready."
             (when callback (funcall callback res))
             res))))))
 
-(defun elpaish--require-arch-elpa (fn)
-  "Ensure `arch-elpa-bootstrap' command or function FN is available."
+(defun elpaish--require-arch-elp (fn)
+  "Ensure `arch-elp-bootstrap' command or function FN is available."
   (unless (fboundp fn)
-    (if (locate-library "arch-elpa-bootstrap")
-        (require 'arch-elpa-bootstrap)
-      (user-error "Operation `%s' requires `arch' (`arch-elpa-bootstrap')" fn))))
+    (if (locate-library "arch-elp-bootstrap")
+        (require 'arch-elp-bootstrap)
+      (user-error "Operation `%s' requires `arch' (`arch-elp-bootstrap')" fn))))
 
 ;;;###autoload
 (defun elpaish-test-server-upgrade (&rest args)
   "Upgrade configured packages against the local ELPAish test server.
 Temporarily prepends the local test server archive to `package-archives'
-with highest priority and delegates to `arch-elpa-upgrade-packages'.
+with highest priority and delegates to `arch-elp-upgrade-packages'.
 
 When called interactively, a prefix argument forces synchronous execution.
-ARGS accepts all arguments supported by `arch-elpa-upgrade-packages',
+ARGS accepts all arguments supported by `arch-elp-upgrade-packages',
 plus `:stream' (default `snapshot'), `:archive-name' (default
 \"elpaish-local\"), and `:url' to override the local archive URL."
   (interactive "P")
@@ -2421,7 +2421,7 @@ plus `:stream' (default `snapshot'), `:archive-name' (default
     (setq passthrough (nreverse passthrough))
     (unless (or url (elpaish-server-running-p))
       (user-error "ELPAish test server is not running; start it with `M-x elpaish-test-server'"))
-    (elpaish--require-arch-elpa #'arch-elpa-upgrade-packages)
+    (elpaish--require-arch-elp #'arch-elp-upgrade-packages)
     (let* ((local-url (or url (elpaish-test-server-url stream)))
            (local-archive (cons archive-name local-url))
            (package-archives (append (list local-archive) package-archives))
@@ -2430,8 +2430,8 @@ plus `:stream' (default `snapshot'), `:archive-name' (default
                     (and (boundp 'package-archive-priorities)
                          package-archive-priorities))))
       (if interactive-p
-          (arch-elpa-upgrade-packages :sync (not (null prefix-arg-val)))
-        (apply #'arch-elpa-upgrade-packages passthrough)))))
+          (arch-elp-upgrade-packages :sync (not (null prefix-arg-val)))
+        (apply #'arch-elp-upgrade-packages passthrough)))))
 
 ;;; Automated Rebuild Timer
 
@@ -2603,8 +2603,8 @@ If IDLE is non-nil, run rebuilds when Emacs is idle for INTERVAL."
 (declare-function elpaish-ops-status-entries "elpaish-ops" (&optional resolver))
 
 (defun elpaish--call-arch-command (fn)
-  "Interactively invoke `arch-elpa-bootstrap' command FN."
-  (elpaish--require-arch-elpa fn)
+  "Interactively invoke `arch-elp-bootstrap' command FN."
+  (elpaish--require-arch-elp fn)
   (call-interactively fn))
 
 ;;;###autoload (autoload 'elpaish-menu "elpaish" nil t)
@@ -2637,13 +2637,13 @@ If IDLE is non-nil, run rebuilds when Emacs is idle for INTERVAL."
     ("TKO" "Rotate GPG signing keys" elpaish-rotate-keys)]
    ["Package Operations"
     ("im" "Install missing packages"
-     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-install-packages)))
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elp-install-packages)))
     ("ip" "Install local package"
-     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-install-local-package)))
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elp-install-local-package)))
     ("ir" "Install local packages"
-     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-install-local-packages)))
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elp-install-local-packages)))
     ("u" "Upgrade packages (background)"
-     (lambda () (interactive) (elpaish--call-arch-command #'arch-elpa-upgrade-packages)))]])
+     (lambda () (interactive) (elpaish--call-arch-command #'arch-elp-upgrade-packages)))]])
 
 (provide 'elpaish)
 ;;; elpaish.el ends here

@@ -2413,7 +2413,7 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
          (seen-args nil))
     (cl-letf (((symbol-function 'elpaish-server-running-p) (lambda (&optional _) t))
               ((symbol-function 'elpaish--server-port) (lambda (&optional _) 19001))
-              ((symbol-function 'arch-elpa-upgrade-packages)
+              ((symbol-function 'arch-elp-upgrade-packages)
                (lambda (&rest args)
                  (setq seen-archives package-archives
                        seen-priorities package-archive-priorities

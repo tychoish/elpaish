@@ -192,8 +192,8 @@ tools return structured results from the functions in =pkg/elpaish-ops.el=
 Building, linting and testing a package checkout are =builder= tools
 (=elisp_preflight=, =builder_run_tests=, =builder_package_build=), not part of
 this service.  Client ELPA installation, upgrades, =package-quickstart=, and
-local-recipe installs live in =arch.el= (=arch-elpa-bootstrap= and =arch-mcp=,
-including =arch_elpa_upgrade=, to which =elpaish_upgrade= redirects via
+local-recipe installs live in =arch.el= (=arch-elp-bootstrap= and =arch-mcp=,
+including =arch_elp_upgrade=, to which =elpaish_upgrade= redirects via
 =mcpkit-tool-aliases=).
 
 * Example Configurations
