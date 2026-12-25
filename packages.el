@@ -306,6 +306,28 @@
  :keywords '("comm" "network" "tools"))
 
 (elpaish-register-package
+ 'webx
+ (elpaish-recipe-path "webx.el" "https://github.com/tychoish/webx.el.git")
+ :branch "main"
+ :test-dir "test"
+ :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
+ :requires '(web-server modus-themes annotated-completing-read)
+ :summary "Lisp-first web application framework for Emacs"
+ :url "https://github.com/tychoish/webx.el"
+ :keywords '("comm" "hypermedia" "tools"))
+
+(elpaish-register-package
+ 'eliscript-mode
+ (elpaish-recipe-path "https://github.com/femacs/eliscript.git")
+ :mirror t
+ :preflight-skip t
+ :branch "master"
+ :source-dir "editor"
+ :summary "Major mode and REPL integration for Eliscript"
+ :url "https://github.com/femacs/eliscript"
+ :keywords '("languages" "lisp"))
+
+(elpaish-register-package
  'org-docsgen
  (elpaish-recipe-path "https://github.com/tychoish/org-docsgen.git")
  :branch "main"
