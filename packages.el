@@ -318,6 +318,17 @@
  :keywords '("comm" "hypermedia" "tools"))
 
 (elpaish-register-package
+ 'denote-web
+ (elpaish-recipe-path "denote-web" "https://github.com/tychoish/denote-web.git")
+ :branch "main"
+ :test-dir "test"
+ :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
+ :requires '(denote denote-sequence webx)
+ :summary "Mobile Denote browsing and capture on webx"
+ :url "https://github.com/tychoish/denote-web"
+ :keywords '("hypermedia" "outlines"))
+
+(elpaish-register-package
  'eliscript-mode
  (elpaish-recipe-path "https://github.com/femacs/eliscript.git")
  :mirror t
