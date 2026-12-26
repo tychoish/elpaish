@@ -7,7 +7,10 @@
 :END:
 
 The landing page groups streams with =:default-member t= as release streams.
-Opt-in streams, including EAF, appear under a separate collections heading.
+Special streams, including EAF, appear under =Special collections= only
+when packages have been built or the stream is explicitly listed in
+=elpaish-website-special-collections=. Empty generated catalog pages alone
+do not make a collection visible.
 Both reuse existing archive URLs, card metadata and installation instructions.
 The publishing pipeline and package membership rules remain unchanged.
 

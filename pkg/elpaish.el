@@ -178,7 +178,7 @@ Updated automatically when `elpaish-stream-definitions' changes.")
               :default-member nil
               :archive-name "elpaish-eaf"
               :label "eaf"
-              :card-heading "EAF (Opt-in)"
+              :card-heading "EAF"
               :card-description
               "Emacs Application Framework core and apps (Python/Qt6 runtime)."
               :card-button "Browse EAF Packages"))

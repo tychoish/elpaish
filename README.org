@@ -333,7 +333,7 @@ v3.0 or later. See the source file headers for license text.
 :CUSTOM_ID: catalog-interfaces
 :END:
 
-The generated landing page separates release streams from opt-in collections
+The generated landing page separates release streams from special collections
 such as EAF. Configure =elpaish-website-portals= to link orthogonal Android
 catalogs or hosted documentation when those pages exist. See
 [[file:docs/interface-portals.org][catalog interface design and configuration]] for examples and delivery details.

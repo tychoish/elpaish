@@ -14,6 +14,7 @@
 
 (require 'cl-lib)
 (require 'dom)
+(require 'map)
 (require 'logx)
 (require 'seq)
 (require 'subr-x)
@@ -29,7 +30,7 @@
   "Shared Google Fonts `<link>' tags for `Source Sans 3' and `Source Code Pro'.")
 
 (defcustom elpaish-website-intro-text
-  "ELPAish provides continuously built, cryptographically signed Emacs Lisp package archives directly from upstream Git repositories. Archives are organized across delivery streams: development snapshots, tagged stable releases, pre-release staging candidates, and opt-in extension channels."
+  "ELPAish provides continuously built, cryptographically signed Emacs Lisp package archives directly from upstream Git repositories. Archives are organized across delivery streams: development snapshots, tagged stable releases, pre-release staging candidates, and special collections."
   "Optional introductory text rendered on the landing page and catalog headers."
   :type '(choice (const :tag "None" nil) string)
   :group 'elpaish)
@@ -48,6 +49,13 @@
 (defcustom elpaish-website-extra-sections nil
   "Alist of (HEADING . CONTENT) additional sections to append to the landing page."
   :type '(alist :key-type string :value-type string)
+  :group 'elpaish)
+
+(defcustom elpaish-website-special-collections nil
+  "Special collection stream names to show before packages are built.
+Other non-default streams appear only when built package metadata or
+artifacts exist.  Registering a stream alone does not display a card."
+  :type '(repeat symbol)
   :group 'elpaish)
 
 (defcustom elpaish-website-portals nil
@@ -332,18 +340,34 @@ Omit the section when ENTRIES is empty."
                                  (apply #'elpaish-website--stream-card card))
                                (elpaish-website--stream-cards)))))))
 
-(defun elpaish-website--landing-sections ()
-  "Return release, opt-in collection and optional portal sections."
+(defun elpaish-website--collection-visible-p (stream output-dir)
+  "Return non-nil when STREAM is configured or built in OUTPUT-DIR."
+  (or (memq stream elpaish-website-special-collections)
+      (seq-some (lambda (recipe)
+                  (elpaish-recipe-version-for-stream recipe stream))
+                (map-values elpaish-registry))
+      (let ((directory (expand-file-name (symbol-name stream)
+                                         (or output-dir elpaish-output-dir))))
+        (and (file-directory-p directory)
+             (seq-some #'file-regular-p
+                       (directory-files directory t "\\.\\(?:tar\\|el\\)\\'"))))))
+
+(defun elpaish-website--landing-sections (&optional output-dir)
+  "Return release, special collection and optional portal sections.
+OUTPUT-DIR supplies built artifacts when registry metadata is absent."
   (let ((release (seq-filter (lambda (entry)
                                (plist-get (cdr entry) :default-member))
                              elpaish-stream-definitions))
-        (collections (seq-remove (lambda (entry)
-                                   (plist-get (cdr entry) :default-member))
-                                 elpaish-stream-definitions)))
+        (collections (seq-filter
+                      (lambda (entry)
+                        (and (not (plist-get (cdr entry) :default-member))
+                             (elpaish-website--collection-visible-p
+                              (car entry) output-dir)))
+                      elpaish-stream-definitions)))
     (delq nil
           (list
            (elpaish-website--stream-section "Release streams" release)
-           (elpaish-website--stream-section "Opt-in collections" collections)
+           (elpaish-website--stream-section "Special collections" collections)
            (when elpaish-website-portals
              `(section nil
                        (h2 nil "Other catalogs and documentation")
@@ -459,7 +483,7 @@ for `package-check-signature' to actually verify anything."
                     ,(elpaish-website--navbar "")
                     ,@(when elpaish-website-intro-text
                         `((p nil ,elpaish-website-intro-text)))
-                    ,@(elpaish-website--landing-sections)
+                    ,@(elpaish-website--landing-sections target-dir)
                     (p nil "Add your preferred release stream to " (code nil "package-archives") " in your "
                        (code nil "init.el") ":")
                     (pre nil (code nil ,(elpaish-website--package-archives-snippet)))
