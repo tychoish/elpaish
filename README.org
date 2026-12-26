@@ -327,3 +327,13 @@ available in the [[file:docs/api.org][API Reference]].
 
 Copyright (C) 2026 tychoish. Distributed under the GNU General Public License
 v3.0 or later. See the source file headers for license text.
+
+* Catalog interfaces
+:PROPERTIES:
+:CUSTOM_ID: catalog-interfaces
+:END:
+
+The generated landing page separates release streams from opt-in collections
+such as EAF. Configure =elpaish-website-portals= to link orthogonal Android
+catalogs or hosted documentation when those pages exist. See
+[[file:docs/interface-portals.org][catalog interface design and configuration]] for examples and delivery details.

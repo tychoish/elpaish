@@ -281,7 +281,7 @@ DECLARATIONS is an alist of (PROPERTY . VALUE) strings."
       (padding . "22px")
       (background . ,(elpaish-css-color 'bg-dim))
       (box-shadow . "0 2px 6px rgba(0,0,0,0.06)"))
-     (".card h2" (font-size . "1.35em")
+     (".card h2,.card h3" (font-size . "1.35em")
       (font-weight . "700")
       (margin-top . "0")
       (margin-bottom . "10px")

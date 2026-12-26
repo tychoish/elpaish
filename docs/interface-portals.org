@@ -1,0 +1,48 @@
+#+TITLE: ELPAish catalog interfaces
+#+OPTIONS: toc:2 num:nil
+
+* Release streams and collections
+:PROPERTIES:
+:CUSTOM_ID: streams-and-collections
+:END:
+
+The landing page groups streams with =:default-member t= as release streams.
+Opt-in streams, including EAF, appear under a separate collections heading.
+Both reuse existing archive URLs, card metadata and installation instructions.
+The publishing pipeline and package membership rules remain unchanged.
+
+* Orthogonal portals
+:PROPERTIES:
+:CUSTOM_ID: orthogonal-portals
+:END:
+
+Use =elpaish-website-portals= for catalogs that are not Emacs package archives,
+or for documentation hosted independently of the package release cadence.
+Each entry supplies a title, URL and plain text description. Relative URLs are
+resolved from the generated landing page. The section disappears when unset.
+
+#+begin_src emacs-lisp
+;; Example only: configure these after the corresponding pages exist.
+(setq elpaish-website-portals
+      '(("Android" "android/index.html" "Android-specific packages and setup")
+        ("Documentation" "docs/index.html" "Package manuals and guides")))
+#+end_src
+
+Android artifact type and publication location are deployment choices. Do not
+register a non-ELPA artifact as an Emacs archive just to obtain a catalog link.
+This interface accepts an actual Android catalog when one is available; it
+does not create artifacts or publish placeholder pages. If Android packages
+are ordinary ELPA packages, register an opt-in stream instead: its existing
+stream metadata automatically supplies a collection card.
+
+* Rendering and delivery
+:PROPERTIES:
+:CUSTOM_ID: rendering-and-delivery
+:END:
+
+Sections use semantic headings and ordinary links, so navigation remains useful
+in text browsers and without scripts. Existing Lisp DOM/CSS generation and
+Modus styling remain the implementation. No live Emacs server or Webx runtime
+is required to host the generated pages. Portal cards are optional and share
+the existing card styling; no new package, theme or JavaScript dependency is
+introduced into the archive bootstrap path.

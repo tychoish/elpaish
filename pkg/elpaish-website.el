@@ -50,6 +50,15 @@
   :type '(alist :key-type string :value-type string)
   :group 'elpaish)
 
+(defcustom elpaish-website-portals nil
+  "Optional external catalog or documentation portals on the landing page.
+Each entry is (TITLE URL DESCRIPTION).  Use these for orthogonal
+collections such as Android artifacts or hosted documentation without
+registering them as Emacs package archives.  Nil omits the section."
+  :type '(repeat (list (string :tag "Title") (string :tag "URL")
+                       (string :tag "Description")))
+  :group 'elpaish)
+
 (defconst elpaish-website--stream-labels
   '((snapshot . "snapshot")
     (stable . "stable")
@@ -279,7 +288,7 @@ TITLE overrides the default page title derived from STREAM."
   "Return a `<div class=\"card\">' dom node linking to PATH.
 HEADING, DESCRIPTION, and BUTTON-LABEL are strings."
   `(div ((class . "card"))
-        (h2 nil (a ((href . ,path)) ,heading))
+        (h3 nil (a ((href . ,path)) ,heading))
         (p nil ,description)
         (a ((class . "btn") (href . ,path)) ,button-label)))
 
@@ -310,6 +319,41 @@ HEADING, DESCRIPTION, and BUTTON-LABEL are strings."
              (or (plist-get plist :card-button)
                  (format "Browse %s Packages" (capitalize label))))))
    elpaish-stream-definitions))
+
+(defun elpaish-website--stream-section (title entries)
+  "Return a semantic section with TITLE for stream ENTRIES.
+Omit the section when ENTRIES is empty."
+  (when entries
+    (let ((elpaish-stream-definitions entries))
+      `(section nil
+                (h2 nil ,title)
+                (div ((class . "stream-grid"))
+                     ,@(mapcar (lambda (card)
+                                 (apply #'elpaish-website--stream-card card))
+                               (elpaish-website--stream-cards)))))))
+
+(defun elpaish-website--landing-sections ()
+  "Return release, opt-in collection and optional portal sections."
+  (let ((release (seq-filter (lambda (entry)
+                               (plist-get (cdr entry) :default-member))
+                             elpaish-stream-definitions))
+        (collections (seq-remove (lambda (entry)
+                                   (plist-get (cdr entry) :default-member))
+                                 elpaish-stream-definitions)))
+    (delq nil
+          (list
+           (elpaish-website--stream-section "Release streams" release)
+           (elpaish-website--stream-section "Opt-in collections" collections)
+           (when elpaish-website-portals
+             `(section nil
+                       (h2 nil "Other catalogs and documentation")
+                       (div ((class . "stream-grid"))
+                            ,@(mapcar
+                               (lambda (portal)
+                                 (pcase-let ((`(,title ,url ,description) portal))
+                                   (elpaish-website--stream-card
+                                    url title description "Open")))
+                               elpaish-website-portals))))))))
 
 (defun elpaish-website--package-archives-snippet ()
   "Return the `package-archives' configuration snippet shown on the landing page."
@@ -415,9 +459,7 @@ for `package-check-signature' to actually verify anything."
                     ,(elpaish-website--navbar "")
                     ,@(when elpaish-website-intro-text
                         `((p nil ,elpaish-website-intro-text)))
-                    (div ((class . "stream-grid"))
-                         ,@(mapcar (lambda (card) (apply #'elpaish-website--stream-card card))
-                                   (elpaish-website--stream-cards)))
+                    ,@(elpaish-website--landing-sections)
                     (p nil "Add your preferred release stream to " (code nil "package-archives") " in your "
                        (code nil "init.el") ":")
                     (pre nil (code nil ,(elpaish-website--package-archives-snippet)))
