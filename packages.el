@@ -318,12 +318,24 @@
  :keywords '("comm" "hypermedia" "tools"))
 
 (elpaish-register-package
+ 'commonmark-gfm
+ (elpaish-recipe-path "commonmark-gfm.el" "https://github.com/kn66/commonmark-gfm.el.git")
+ :mirror t
+ :preflight-skip t ;; Upstream sources retain obsolete-macro warnings on Emacs 31+.
+ :branch "main"
+ :test-dir "test"
+ :files '("*.el" "LICENSE" "NOTICE")
+ :summary "Native CommonMark and GitHub Flavored Markdown parser and renderer"
+ :url "https://github.com/kn66/commonmark-gfm.el"
+ :keywords '("hypermedia" "markdown" "commonmark" "gfm"))
+
+(elpaish-register-package
  'denote-web
  (elpaish-recipe-path "denote-web" "https://github.com/tychoish/denote-web.git")
  :branch "main"
  :test-dir "test"
  :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :requires '(denote denote-sequence webx)
+ :requires '(denote denote-sequence webx commonmark-gfm)
  :summary "Mobile Denote browsing and capture on webx"
  :url "https://github.com/tychoish/denote-web"
  :keywords '("hypermedia" "outlines"))
