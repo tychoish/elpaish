@@ -246,6 +246,7 @@ Each entry has the form (STREAM-SYM . PLIST) supporting `:aliases',
   (keywords nil :type list :documentation "List of keywords.")
   (requires nil :type list :documentation "Declared dependencies ((dep min-ver) ...).")
   (build-requires nil :type list :documentation "External CLI executables required before archive build.")
+  (build-depends nil :type list :documentation "Package names that must finish building before this recipe.")
   (build-command nil :type list :documentation "Argv list or list of argv lists run before collecting files.")
   (setup nil :type list :documentation "Declarative post-install setup plist.")
   (setup-manifest nil :type (choice null string) :documentation "Relative path to external dependency manifest.")
@@ -342,6 +343,7 @@ publishing an incomplete archive.")
                                     keywords
 				    requires
 				    build-requires
+				    build-depends
 				    build-command
 				    setup
 				    setup-manifest
@@ -452,6 +454,9 @@ metadata; SETUP-MANIFEST is an optional manifest path (e.g.
                   :keywords (or keywords '("tools"))
                   :requires (elpaish--normalize-requires requires)
                   :build-requires build-requires
+                  :build-depends (mapcar (lambda (dep)
+                                           (if (symbolp dep) (symbol-name dep) dep))
+                                         build-depends)
                   :build-command build-command
                   :setup setup
                   :setup-manifest setup-manifest
@@ -1853,6 +1858,33 @@ OUTPUT-DIRECTORY-PATH defaults to stream destination directory."
 
 ;;; Build Orchestration
 
+(defun elpaish--build-waves (recipes)
+  "Partition RECIPES into topologically ordered parallel build waves.
+Each recipe runs in the earliest wave after all of its `:build-depends'
+present in RECIPES have completed.  Dependencies absent from RECIPES are
+ignored.  Signals an error on circular `:build-depends'."
+  (let* ((present (mapcar #'elpaish-recipe-name recipes))
+         (remaining recipes)
+         (completed nil)
+         (waves nil))
+    (while remaining
+      (let* ((ready nil)
+             (waiting nil))
+        (dolist (recipe remaining)
+          (let ((deps (seq-filter (lambda (d) (member d present))
+                                  (elpaish-recipe-build-depends recipe))))
+            (if (seq-every-p (lambda (d) (member d completed)) deps)
+                (push recipe ready)
+              (push recipe waiting))))
+        (unless ready
+          (error "Circular :build-depends among packages: %s"
+                 (string-join (mapcar #'elpaish-recipe-name remaining) ", ")))
+        (setq ready (nreverse ready)
+              remaining (nreverse waiting)
+              completed (append (mapcar #'elpaish-recipe-name ready) completed))
+        (push ready waves)))
+    (nreverse waves)))
+
 (defun elpaish--build-all-sync (mode output-directory-path)
   "Execute the synchronous build pipeline for registered packages.
 MODE can be `all', `snapshot', `stable', or `staging'.
@@ -1882,33 +1914,53 @@ OUTPUT-DIRECTORY-PATH defaults to `elpaish-output-dir'."
                          (sort (hash-table-values elpaish-registry)
                                (lambda (a b) (string< (elpaish-recipe-name a) (elpaish-recipe-name b)))))))
           (make-directory stream-dir t)
-          (let ((results (elpaish-async-mapcar
-                          (lambda (recipe)
-                            (condition-case err
-                                (cons (elpaish-recipe-name recipe)
-                                      (elpaish-build-package recipe stream stream-dir))
-                              (error
-                               (list :error err :package (elpaish-recipe-name recipe)))))
-                          recipes)))
-            (dolist (res results)
-              (cond
-               ((elpaish-async-error-p res)
-                (let* ((err (plist-get res :error))
-                       (msg (error-message-string err))
-                       (pkg (or (plist-get res :package)
-                                (let ((tgt (plist-get res :target)))
-                                  (if (stringp tgt) tgt (format "%s" tgt)))
-                                "unknown")))
-                  (push (cons pkg msg) build-errors)
-                  (logx 'error :msg (format "Package %s failed to build: %s" pkg msg)
-                        :pkg pkg :error msg)))
-               ((and (consp res) (elpaish-async-error-p (cdr res)))
-                (let* ((pkg (car res))
-                       (err (plist-get (cdr res) :error))
-                       (msg (error-message-string err)))
-                  (push (cons pkg msg) build-errors)
-                  (logx 'error :msg (format "Package %s failed to build: %s" pkg msg)
-                        :pkg pkg :error msg))))))
+          (let ((failed-names nil))
+            (dolist (wave (elpaish--build-waves recipes))
+              (let ((runnable nil))
+                (dolist (recipe wave)
+                  (let ((failed-deps (seq-filter
+                                      (lambda (d) (member d failed-names))
+                                      (elpaish-recipe-build-depends recipe))))
+                    (if failed-deps
+                        (let* ((pkg (elpaish-recipe-name recipe))
+                               (msg (format "Build dependency failed: %s"
+                                            (string-join failed-deps ", "))))
+                          (push pkg failed-names)
+                          (push (cons pkg msg) build-errors)
+                          (logx 'error :msg (format "Package %s failed to build: %s" pkg msg)
+                                :pkg pkg :error msg))
+                      (push recipe runnable))))
+                (setq runnable (nreverse runnable))
+                (when runnable
+                  (let ((results (elpaish-async-mapcar
+                                  (lambda (recipe)
+                                    (condition-case err
+                                        (cons (elpaish-recipe-name recipe)
+                                              (elpaish-build-package recipe stream stream-dir))
+                                      (error
+                                       (list :error err :package (elpaish-recipe-name recipe)))))
+                                  runnable)))
+                    (dolist (res results)
+                      (cond
+                       ((elpaish-async-error-p res)
+                        (let* ((err (plist-get res :error))
+                               (msg (error-message-string err))
+                               (pkg (or (plist-get res :package)
+                                        (let ((tgt (plist-get res :target)))
+                                          (if (stringp tgt) tgt (format "%s" tgt)))
+                                        "unknown")))
+                          (push pkg failed-names)
+                          (push (cons pkg msg) build-errors)
+                          (logx 'error :msg (format "Package %s failed to build: %s" pkg msg)
+                                :pkg pkg :error msg)))
+                       ((and (consp res) (elpaish-async-error-p (cdr res)))
+                        (let* ((pkg (car res))
+                               (err (plist-get (cdr res) :error))
+                               (msg (error-message-string err)))
+                          (push pkg failed-names)
+                          (push (cons pkg msg) build-errors)
+                          (logx 'error :msg (format "Package %s failed to build: %s" pkg msg)
+                                :pkg pkg :error msg))))))))))
           (elpaish-generate-archive-contents stream stream-dir)
           (elpaish-generate-stream-index stream stream-dir)))
 
