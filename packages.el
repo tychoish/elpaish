@@ -311,8 +311,12 @@
  (elpaish-recipe-path "webx.el" "https://github.com/tychoish/webx.el.git")
  :branch "main"
  :test-dir "test"
- :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :requires '(web-server modus-themes annotated-completing-read)
+ :files '("*.el" "scripts/bundle-dist.mjs" "package.json" "bun.lock"
+          "assets/dist/*.mjs" "assets/dist/*.mjs.map")
+ :build-requires '("bun")
+ :build-command '(("bun" "install" "--frozen-lockfile")
+                  ("bun" "run" "build:eli"))
+ :requires '(web-server modus-themes annotated-completing-read logx)
  :summary "Lisp-first web application framework for Emacs"
  :url "https://github.com/tychoish/webx.el"
  :keywords '("comm" "hypermedia" "tools"))
@@ -335,7 +339,8 @@
  :branch "main"
  :test-dir "test"
  :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :requires '(denote denote-sequence webx commonmark-gfm)
+ :build-requires '("bun")
+ :requires '(denote denote-sequence webx commonmark-gfm logx)
  :summary "Mobile Denote browsing and capture on webx"
  :url "https://github.com/tychoish/denote-web"
  :keywords '("hypermedia" "outlines"))
