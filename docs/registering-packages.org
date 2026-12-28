@@ -84,6 +84,8 @@ Package recipes are declared in =packages.el=. Below is an annotated registratio
 | ~:test-dir~         | string                | =nil=       | Directory containing ERT test files                                   |
 | ~:requires~         | list of symbols/pairs | =nil=       | Explicit dependencies to inject into package headers                  |
 | ~:disabled-streams~ | list of symbols       | =nil=       | Release streams to omit (~snapshot~, ~stable~, ~staging~)             |
+| ~:hidden~           | boolean               | =nil=       | Non-nil to omit from website HTML catalogs while still building       |
+| ~:disabled~         | boolean               | =nil=       | Non-nil to exclude from archive builds, metadata, and website         |
 | ~:preflight-skip~   | boolean or list       | =nil=       | Checks to skip (~checkdoc~, ~package-lint~, ~ert~, etc.) or ~t~ (all) |
 | ~:info-files~       | string, list, boolean | =nil=       | Opt-in file(s) for Info manual generation (~"docs/pkg.org"~, list, or ~t~) |
 | ~:info-skip~        | boolean               | =nil=       | Non-nil to skip Info manual generation (override)                     |
