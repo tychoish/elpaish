@@ -26,6 +26,17 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Ensure unzip for Bun setup
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            apt-get update -qq && apt-get install -y --no-install-recommends unzip
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
       - name: Build ELPAish Repository
         uses: tychoish/elisp-ci/elpaish@main
         env:
