@@ -245,6 +245,8 @@ Each entry has the form (STREAM-SYM . PLIST) supporting `:aliases',
   (doc nil :type (choice null string) :documentation "Documentation URL or path.")
   (keywords nil :type list :documentation "List of keywords.")
   (requires nil :type list :documentation "Declared dependencies ((dep min-ver) ...).")
+  (build-requires nil :type list :documentation "External CLI executables required before archive build.")
+  (build-command nil :type list :documentation "Argv list or list of argv lists run before collecting files.")
   (setup nil :type list :documentation "Declarative post-install setup plist.")
   (setup-manifest nil :type (choice null string) :documentation "Relative path to external dependency manifest.")
   (org-files t :type (choice boolean list)
@@ -339,6 +341,8 @@ publishing an incomplete archive.")
 				    doc
                                     keywords
 				    requires
+				    build-requires
+				    build-command
 				    setup
 				    setup-manifest
 				    streams
@@ -447,6 +451,8 @@ metadata; SETUP-MANIFEST is an optional manifest path (e.g.
                   :doc (or doc docs-url)
                   :keywords (or keywords '("tools"))
                   :requires (elpaish--normalize-requires requires)
+                  :build-requires build-requires
+                  :build-command build-command
                   :setup setup
                   :setup-manifest setup-manifest
                   :built-versions nil
@@ -1732,6 +1738,21 @@ Version numbers still track the source's last commit (see
           (logx 'info :msg (format "Omitting %s from %s: %s" name effective-stream reason)
                 :pkg name :stream effective-stream)
           (cl-return-from elpaish-build-package nil)))
+      ;; 2b. Verify external build-time requirements and run optional build step
+      (when-let* ((reqs (elpaish-recipe-build-requires recipe)))
+        (dolist (tool reqs)
+          (unless (executable-find tool)
+            (error "Missing build requirement %S for package %s" tool name))))
+      (when-let* ((raw-cmd (elpaish-recipe-build-command recipe)))
+        (let ((commands (if (stringp (car raw-cmd)) (list raw-cmd) raw-cmd))
+              (default-directory repo-dir))
+          (dolist (cmd commands)
+            (when (and (listp cmd) (stringp (car cmd)))
+              (with-temp-buffer
+                (let ((rc (apply #'call-process (car cmd) nil t nil (cdr cmd))))
+                  (unless (eql rc 0)
+                    (error "Build command %S failed for %s (%s): %s"
+                           cmd name rc (string-trim (buffer-string))))))))))
       ;; 3. Build artifact
       (make-directory target-dir t)
       (let* ((files (elpaish--collect-files repo-dir (elpaish-recipe-files recipe) name recipe))
