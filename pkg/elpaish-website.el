@@ -163,7 +163,8 @@ RELATIVE-PREFIX is prepended to relative links (e.g. \"../\" for stream pages)."
 
 (defun elpaish-website--package-rows (recipe stream target-dir)
   "Return list of `tr' dom nodes (main and detail rows) for RECIPE on STREAM."
-  (unless (or (elpaish-recipe-disabled recipe)
+  (unless (or (elpaish-recipe-hidden recipe)
+              (elpaish-recipe-disabled recipe)
               (elpaish-recipe-disabled-for-stream-p recipe stream))
     (when-let* ((ver-str (elpaish-recipe-version-for-stream recipe stream)))
       (let* ((name (elpaish-recipe-name recipe))
@@ -341,16 +342,25 @@ Omit the section when ENTRIES is empty."
                                (elpaish-website--stream-cards)))))))
 
 (defun elpaish-website--collection-visible-p (stream output-dir)
-  "Return non-nil when STREAM is configured or built in OUTPUT-DIR."
+  "Return non-nil when STREAM has visible packages or unindexed artifacts.
+Configured collections in `elpaish-website-special-collections' remain
+visible.  When registry entries have built versions for STREAM, the
+collection is visible only if at least one of those recipes is neither
+hidden nor disabled."
   (or (memq stream elpaish-website-special-collections)
-      (seq-some (lambda (recipe)
-                  (elpaish-recipe-version-for-stream recipe stream))
-                (map-values elpaish-registry))
-      (let ((directory (expand-file-name (symbol-name stream)
-                                         (or output-dir elpaish-output-dir))))
-        (and (file-directory-p directory)
-             (seq-some #'file-regular-p
-                       (directory-files directory t "\\.\\(?:tar\\|el\\)\\'"))))))
+      (let ((built (seq-filter (lambda (recipe)
+                                 (elpaish-recipe-version-for-stream recipe stream))
+                               (map-values elpaish-registry))))
+        (if built
+            (seq-some (lambda (recipe)
+                        (not (or (elpaish-recipe-hidden recipe)
+                                 (elpaish-recipe-disabled recipe))))
+                      built)
+          (let ((directory (expand-file-name (symbol-name stream)
+                                             (or output-dir elpaish-output-dir))))
+            (and (file-directory-p directory)
+                 (seq-some #'file-regular-p
+                           (directory-files directory t "\\.\\(?:tar\\|el\\)\\'"))))))))
 
 (defun elpaish-website--landing-sections (&optional output-dir)
   "Return release, special collection and optional portal sections.

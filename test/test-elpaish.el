@@ -2156,21 +2156,56 @@ It must still exclude a genuinely different sibling recipe's entry point."
          (should-error (elpaish-build-all 'snapshot elpaish-output-dir)))))))
 
 (ert-deftest elpaish-test-hidden-package-website ()
-  "Hidden recipes remain registered but do not appear in the catalog."
+  "Hidden recipes remain registered and built, but omitted from catalogs."
   (elpaish-test-with-temp-env
-   (let ((hidden (elpaish-register-package 'hidden-pkg temp-dir :hidden t))
-         (visible (elpaish-register-package 'visible-pkg temp-dir)))
+   (let* ((snap-dir (expand-file-name "snapshot" elpaish-output-dir))
+          (hidden (elpaish-register-package 'hidden-pkg temp-dir :hidden t))
+          (visible (elpaish-register-package 'visible-pkg temp-dir))
+          (hidden-art (expand-file-name "hidden-pkg-1.0.0.el" snap-dir))
+          (visible-art (expand-file-name "visible-pkg-1.0.0.el" snap-dir)))
+     (make-directory snap-dir t)
+     (with-temp-file hidden-art (insert ";; hidden\n"))
+     (with-temp-file visible-art (insert ";; visible\n"))
+     (setf (elpaish-recipe-built-versions hidden) '((snapshot . "1.0.0"))
+           (elpaish-recipe-built-type hidden) 'single
+           (elpaish-recipe-built-versions visible) '((snapshot . "1.0.0"))
+           (elpaish-recipe-built-type visible) 'single)
      (should (elpaish-recipe-hidden hidden))
-     (cl-letf (((symbol-function 'elpaish-website--package-rows)
-                (lambda (recipe &rest _) `((tr nil (td nil ,(elpaish-recipe-name recipe)))))))
-       (elpaish-generate-stream-index 'snapshot)
-       (with-temp-buffer
-         (insert-file-contents (expand-file-name "snapshot/index.html" elpaish-output-dir))
-         (should (search-forward "visible-pkg" nil t))
-         (goto-char (point-min))
-         (should-not (search-forward "hidden-pkg" nil t))))
+     (should-not (elpaish-website--package-rows hidden 'snapshot snap-dir))
+     (should (elpaish-website--package-rows visible 'snapshot snap-dir))
+     (elpaish-generate-archive-contents 'snapshot snap-dir)
+     (with-temp-buffer
+       (insert-file-contents (expand-file-name "archive-contents" snap-dir))
+       (should (search-forward "hidden-pkg" nil t))
+       (goto-char (point-min))
+       (should (search-forward "visible-pkg" nil t)))
+     (elpaish-generate-stream-index 'snapshot)
+     (with-temp-buffer
+       (insert-file-contents (expand-file-name "snapshot/index.html" elpaish-output-dir))
+       (should (search-forward "visible-pkg" nil t))
+       (goto-char (point-min))
+       (should-not (search-forward "hidden-pkg" nil t)))
      (should (eq hidden (gethash "hidden-pkg" elpaish-registry)))
      (should (eq visible (gethash "visible-pkg" elpaish-registry))))))
+
+(ert-deftest elpaish-test-collection-visibility-hides-all-hidden ()
+  "Non-default collections with only hidden built packages stay hidden."
+  (elpaish-test-with-temp-env
+   (let* ((elpaish-website-special-collections nil)
+          (eaf-dir (expand-file-name "eaf" elpaish-output-dir))
+          (hidden (elpaish-register-package 'eaf-hidden temp-dir
+                                            :hidden t :streams '(eaf))))
+     (make-directory eaf-dir t)
+     (with-temp-file (expand-file-name "eaf-hidden-1.0.0.el" eaf-dir)
+       (insert ";; hidden\n"))
+     (setf (elpaish-recipe-built-versions hidden) '((eaf . "1.0.0"))
+           (elpaish-recipe-streams hidden) '(eaf))
+     (should-not (elpaish-website--collection-visible-p 'eaf elpaish-output-dir))
+     (let ((visible (elpaish-register-package 'eaf-visible temp-dir
+                                              :streams '(eaf))))
+       (setf (elpaish-recipe-built-versions visible) '((eaf . "1.0.0"))
+             (elpaish-recipe-streams visible) '(eaf))
+       (should (elpaish-website--collection-visible-p 'eaf elpaish-output-dir))))))
 
 (ert-deftest elpaish-test-resolve-signing-policy ()
   "Test `elpaish--resolve-signing-p' for explicit and auto policies."
