@@ -67,6 +67,7 @@
 
 (declare-function elpaish-extract-header-requires "elpaish-recipes" (file))
 (declare-function elpaish-ensure-package-dependencies "elpaish-recipes" (recipe))
+(declare-function webx-build-frontend "webx-build" (&optional directory))
 (declare-function arch-elp-install-packages "arch-elp-bootstrap" (&rest args))
 (declare-function arch-elp-upgrade-packages "arch-elp-bootstrap" (&rest args))
 (declare-function arch-elp-install-local-package "arch-elp-bootstrap" (&rest args))
@@ -247,7 +248,7 @@ Each entry has the form (STREAM-SYM . PLIST) supporting `:aliases',
   (requires nil :type list :documentation "Declared dependencies ((dep min-ver) ...).")
   (build-requires nil :type list :documentation "External CLI executables required before archive build.")
   (build-depends nil :type list :documentation "Package names that must finish building before this recipe.")
-  (build-command nil :type list :documentation "Argv list or list of argv lists run before collecting files.")
+  (build-command nil :type t :documentation "Callable or argv step(s) run before collecting files.")
   (setup nil :type list :documentation "Declarative post-install setup plist.")
   (setup-manifest nil :type (choice null string) :documentation "Relative path to external dependency manifest.")
   (org-files t :type (choice boolean list)
@@ -1686,6 +1687,65 @@ TITLE is a string describing the build operation."
                                    'face 'bold-italic)))))
        nil)))
 
+(defun elpaish--run-build-command (recipe repo-dir)
+  "Execute RECIPE's `:build-command' inside REPO-DIR.
+Supports a single callable (symbol or lambda), an argv list of strings,
+or a list of callables and/or argv lists.  Callables run in-process
+with `default-directory' bound to REPO-DIR and receive REPO-DIR as
+their sole argument."
+  (when-let* ((raw-cmd (elpaish-recipe-build-command recipe)))
+    (let* ((name (elpaish-recipe-name recipe))
+           (steps (cond
+                   ((functionp raw-cmd) (list raw-cmd))
+                   ((and (consp raw-cmd) (stringp (car raw-cmd))) (list raw-cmd))
+                   ((listp raw-cmd) raw-cmd)
+                   (t (error "Invalid :build-command %S for %s" raw-cmd name))))
+           (default-directory (file-name-as-directory (expand-file-name repo-dir))))
+      (dolist (step steps)
+        (cond
+         ((functionp step)
+          (condition-case err
+              (funcall step (expand-file-name repo-dir))
+            (error
+             (error "Build function %S failed for %s: %s"
+                    step name (error-message-string err)))))
+         ((and (listp step) (stringp (car step)))
+          (with-temp-buffer
+            (let ((rc (apply #'call-process (car step) nil t nil (cdr step))))
+              (unless (eql rc 0)
+                (error "Build command %S failed for %s (%s): %s"
+                       step name rc (string-trim (buffer-string)))))))
+         (t
+          (error "Invalid :build-command step %S for %s" step name)))))))
+
+;;;###autoload
+(defun elpaish-build-webx-frontend (repo-dir)
+  "Build Eliscript frontend assets in REPO-DIR using `webx-build-frontend'.
+Runs in-process without spawning a batch Emacs subprocess.  Prefers a
+sibling `webx' or `webx.el' checkout beside REPO-DIR so archive builds
+use the version ordered by `:build-depends', falling back to an
+already available `webx-build' library on `load-path'."
+  (let* ((root (expand-file-name repo-dir))
+         (parent (file-name-directory (directory-file-name root)))
+         (sibling (seq-find
+                   (lambda (dir)
+                     (file-exists-p (expand-file-name "webx-build.el" dir)))
+                   (list (expand-file-name "webx" parent)
+                         (expand-file-name "webx.el" parent)))))
+    (cond
+     (sibling
+      (add-to-list 'load-path sibling)
+      (unless (and (featurep 'webx-build)
+                   (boundp 'webx-build--directory)
+                   (stringp webx-build--directory)
+                   (file-equal-p sibling webx-build--directory))
+        (load (expand-file-name "webx-build.el" sibling) nil t)))
+     ((or (featurep 'webx-build) (locate-library "webx-build"))
+      (require 'webx-build))
+     (t
+      (error "Cannot locate webx-build.el beside %s or on `load-path'" root)))
+    (webx-build-frontend root)))
+
 (cl-defun elpaish-build-package (recipe &optional stream output-directory-path)
   "Build, package, sign, and record status for RECIPE on STREAM.
 STREAM is `snapshot', `stable', or `staging'.
@@ -1748,16 +1808,7 @@ Version numbers still track the source's last commit (see
         (dolist (tool reqs)
           (unless (executable-find tool)
             (error "Missing build requirement %S for package %s" tool name))))
-      (when-let* ((raw-cmd (elpaish-recipe-build-command recipe)))
-        (let ((commands (if (stringp (car raw-cmd)) (list raw-cmd) raw-cmd))
-              (default-directory repo-dir))
-          (dolist (cmd commands)
-            (when (and (listp cmd) (stringp (car cmd)))
-              (with-temp-buffer
-                (let ((rc (apply #'call-process (car cmd) nil t nil (cdr cmd))))
-                  (unless (eql rc 0)
-                    (error "Build command %S failed for %s (%s): %s"
-                           cmd name rc (string-trim (buffer-string))))))))))
+      (elpaish--run-build-command recipe repo-dir)
       ;; 3. Build artifact
       (make-directory target-dir t)
       (let* ((files (elpaish--collect-files repo-dir (elpaish-recipe-files recipe) name recipe))

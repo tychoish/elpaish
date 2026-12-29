@@ -2915,5 +2915,60 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
          (should (equal ran '("webx")))
          (should (string-match-p "Build dependency failed: webx" (error-message-string err))))))))
 
+(ert-deftest elpaish-test-run-build-command-callable-in-process ()
+  "Test `:build-command' runs callables in-process with repo dir bound."
+  (elpaish-test-with-temp-env
+   (let* ((app-dir (expand-file-name "orgx-web" temp-dir))
+          (seen nil)
+          (recipe (elpaish-register-package
+                   'orgx-web app-dir
+                   :build-command (lambda (dir)
+                                    (setq seen (list dir (expand-file-name default-directory)))))))
+     (make-directory app-dir t)
+     (cl-letf (((symbol-function 'call-process)
+                (lambda (&rest _) (error "Unexpected subprocess"))))
+       (elpaish--run-build-command recipe app-dir)
+       (should (equal seen
+                      (list (expand-file-name app-dir)
+                            (file-name-as-directory (expand-file-name app-dir)))))))))
+
+(ert-deftest elpaish-test-build-webx-frontend-uses-sibling ()
+  "Test `elpaish-build-webx-frontend' loads sibling `webx-build.el' in-process."
+  (elpaish-test-with-temp-env
+   (let* ((webx-dir (expand-file-name "webx.el" temp-dir))
+          (app-dir (expand-file-name "orgx-web" temp-dir))
+          (load-path (copy-sequence load-path))
+          (called-with nil))
+     (make-directory webx-dir t)
+     (make-directory app-dir t)
+     (with-temp-file (expand-file-name "webx-build.el" webx-dir)
+       (insert "(defvar webx-build--directory (file-name-directory (or load-file-name buffer-file-name)))\n"
+               "(defvar elpaish-test-webx-build-called nil)\n"
+               "(defun webx-build-frontend (&optional dir) (setq elpaish-test-webx-build-called dir))\n"
+               "(provide 'webx-build)\n"))
+     (unwind-protect
+         (cl-letf (((symbol-function 'call-process)
+                    (lambda (&rest _) (error "Unexpected subprocess"))))
+           (setq called-with (elpaish-build-webx-frontend app-dir))
+           (should (equal called-with (expand-file-name app-dir))))
+       (when (featurep 'webx-build)
+         (setq features (delq 'webx-build features)))))))
+
+(defconst elpaish-test--packages-file
+  (expand-file-name "../packages.el"
+                    (file-name-directory (or load-file-name buffer-file-name)))
+  "Path to the repository's `packages.el' manifest.")
+
+(ert-deftest elpaish-test-packages-orgx-web-uses-packaged-build-fn ()
+  "Verify `orgx-web' and `denote-web' recipes wrap `elpaish-build-webx-frontend'."
+  (elpaish-test-with-temp-env
+   (load elpaish-test--packages-file nil t)
+   (dolist (pkg '("orgx-web" "denote-web"))
+     (let ((recipe (map-elt elpaish-registry pkg)))
+       (should recipe)
+       (should (eq (elpaish-recipe-build-command recipe)
+                   #'elpaish-build-webx-frontend))
+       (should (equal (elpaish-recipe-build-requires recipe) '("bun")))))))
+
 (provide 'test-elpaish)
 ;;; test-elpaish.el ends here

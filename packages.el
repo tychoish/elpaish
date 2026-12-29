@@ -339,18 +339,9 @@
  :branch "main"
  :test-dir "test"
  :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :build-requires '("bun" "emacs")
+ :build-requires '("bun")
  :build-depends '(webx)
- :build-command '(("emacs" "-Q" "--batch"
-                   "--eval"
-                   "(let* ((parent (file-name-directory (directory-file-name default-directory)))
-                           (webx (cond ((file-exists-p (expand-file-name \"webx/webx-build.el\" parent)) (expand-file-name \"webx\" parent))
-                                       ((file-exists-p (expand-file-name \"webx.el/webx-build.el\" parent)) (expand-file-name \"webx.el\" parent)))))
-                      (unless webx
-                        (error \"Cannot locate webx checkout in %s\" parent))
-                      (add-to-list 'load-path webx)
-                      (require 'webx-build)
-                      (webx-build-frontend default-directory))"))
+ :build-command #'elpaish-build-webx-frontend
  :requires '(denote denote-sequence webx commonmark-gfm logx)
  :summary "Mobile Denote browsing and capture on webx"
  :url "https://github.com/tychoish/denote-web"
@@ -362,18 +353,9 @@
  :branch "main"
  :test-dir "test"
  :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :build-requires '("bun" "emacs")
+ :build-requires '("bun")
  :build-depends '(webx)
- :build-command '(("emacs" "-Q" "--batch"
-                   "--eval"
-                   "(let* ((parent (file-name-directory (directory-file-name default-directory)))
-                           (webx (cond ((file-exists-p (expand-file-name \"webx/webx-build.el\" parent)) (expand-file-name \"webx\" parent))
-                                       ((file-exists-p (expand-file-name \"webx.el/webx-build.el\" parent)) (expand-file-name \"webx.el\" parent)))))
-                      (unless webx
-                        (error \"Cannot locate webx checkout in %s\" parent))
-                      (add-to-list 'load-path webx)
-                      (require 'webx-build)
-                      (webx-build-frontend default-directory))"))
+ :build-command #'elpaish-build-webx-frontend
  :requires '(orgx webx logx)
  :summary "Mobile Org capture shell and collapsible task explorer on webx"
  :url "https://github.com/tychoish/orgx-web"
