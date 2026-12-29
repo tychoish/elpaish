@@ -72,6 +72,60 @@ jobs:
           cache: "true"
           cache-dir: elpa-ci
 
+      - name: Retain previous live package files for CDN propagation
+        run: |
+          emacs --batch --eval '
+          (progn
+            (require (quote url))
+            (require (quote package))
+            (let ((base "https://tychoish.github.io/elpaish/")
+                  (fetch (lambda (url)
+                           (let ((buf (url-retrieve-synchronously url t t 15)))
+                             (when buf
+                               (with-current-buffer buf
+                                 (set-buffer-multibyte nil)
+                                 (goto-char (point-min))
+                                 (if (and (eql (bound-and-true-p url-http-response-status) 200)
+                                          (re-search-forward "\r?\n\r?\n" nil t))
+                                     (cons buf (point))
+                                   (kill-buffer buf)
+                                   nil)))))))
+              (dolist (stream (quote ("staging" "stable" "snapshot" "eaf")))
+                (let ((dir (expand-file-name stream "public")))
+                  (when (file-directory-p dir)
+                    (condition-case err
+                        (when-let* ((ac (funcall fetch (concat base stream "/archive-contents"))))
+                          (let ((buf (car ac))
+                                (body-start (cdr ac))
+                                (data nil))
+                            (unwind-protect
+                                (with-current-buffer buf
+                                  (goto-char body-start)
+                                  (setq data (read (current-buffer))))
+                              (kill-buffer buf))
+                            (when (and (consp data) (integerp (car data)))
+                              (dolist (entry (cdr data))
+                                (let ((desc (cdr-safe entry)))
+                                  (when (and (symbolp (car-safe entry)) (vectorp desc) (>= (length desc) 4))
+                                    (let* ((name (symbol-name (car entry)))
+                                           (ver (package-version-join (aref desc 0)))
+                                           (ext (if (eq (aref desc 3) (quote single)) ".el" ".tar"))
+                                           (fname (format "%s-%s%s" name ver ext))
+                                           (dest (expand-file-name fname dir)))
+                                      (unless (file-exists-p dest)
+                                        (dolist (f (list fname (concat fname ".sig")))
+                                          (let ((fdest (expand-file-name f dir)))
+                                            (unless (file-exists-p fdest)
+                                              (when-let* ((res (funcall fetch (concat base stream "/" f))))
+                                                (unwind-protect
+                                                    (with-current-buffer (car res)
+                                                      (let ((coding-system-for-write (quote no-conversion)))
+                                                        (write-region (cdr res) (point-max) fdest nil (quote silent)))
+                                                      (message "Retained %s/%s" stream f))
+                                                  (kill-buffer (car res)))))))))))))))
+                      (error
+                       (message "Skipping tarball retention for %s: %S" stream err))))))))'
+
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
         with:
