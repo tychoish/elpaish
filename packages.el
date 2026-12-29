@@ -357,6 +357,29 @@
  :keywords '("hypermedia" "outlines"))
 
 (elpaish-register-package
+ 'orgx-web
+ (elpaish-recipe-path "orgx-web" "https://github.com/tychoish/orgx-web.git")
+ :branch "main"
+ :test-dir "test"
+ :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
+ :build-requires '("bun" "emacs")
+ :build-depends '(webx)
+ :build-command '(("emacs" "-Q" "--batch"
+                   "--eval"
+                   "(let* ((parent (file-name-directory (directory-file-name default-directory)))
+                           (webx (cond ((file-exists-p (expand-file-name \"webx/webx-build.el\" parent)) (expand-file-name \"webx\" parent))
+                                       ((file-exists-p (expand-file-name \"webx.el/webx-build.el\" parent)) (expand-file-name \"webx.el\" parent)))))
+                      (unless webx
+                        (error \"Cannot locate webx checkout in %s\" parent))
+                      (add-to-list 'load-path webx)
+                      (require 'webx-build)
+                      (webx-build-frontend default-directory))"))
+ :requires '(orgx webx logx)
+ :summary "Mobile Org capture shell and collapsible task explorer on webx"
+ :url "https://github.com/tychoish/orgx-web"
+ :keywords '("hypermedia" "outlines" "org" "capture"))
+
+(elpaish-register-package
  'eliscript-mode
  (elpaish-recipe-path "https://github.com/femacs/eliscript.git")
  :mirror t
