@@ -52,7 +52,7 @@ jobs:
       - name: Run Fast Local Consumer Integration Tests
         uses: tychoish/elisp-ci@main
         env:
-          ELPAISH_RUN_INTEGRATION_TESTS: all
+          ELPAISH_RUN_INTEGRATION_TESTS: local
         with:
           test-files: test/test-elpaish-integration.el
           load-paths: |
