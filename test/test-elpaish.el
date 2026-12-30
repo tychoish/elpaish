@@ -2960,15 +2960,45 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
   "Path to the repository's `packages.el' manifest.")
 
 (ert-deftest elpaish-test-packages-orgx-web-uses-packaged-build-fn ()
-  "Verify `orgx-web' and `denote-web' recipes wrap `elpaish-build-webx-frontend'."
+  "Verify `webx', `orgx-web', and `denote-web' use pure-Elisp frontend builds."
   (elpaish-test-with-temp-env
    (load elpaish-test--packages-file nil t)
-   (dolist (pkg '("orgx-web" "denote-web"))
+   (dolist (pkg '("webx" "orgx-web" "denote-web"))
      (let ((recipe (map-elt elpaish-registry pkg)))
        (should recipe)
        (should (eq (elpaish-recipe-build-command recipe)
                    #'elpaish-build-webx-frontend))
-       (should (equal (elpaish-recipe-build-requires recipe) '("bun")))))))
+       (should (null (elpaish-recipe-build-requires recipe)))
+       (should (member "assets/dist/**" (elpaish-recipe-files recipe)))
+       (should-not (member "assets/dist/*.mjs" (elpaish-recipe-files recipe)))
+       (should-not (member "package.json" (elpaish-recipe-files recipe)))
+       (should-not (member "bun.lock" (elpaish-recipe-files recipe)))
+       (should-not (member "scripts/bundle-dist.mjs" (elpaish-recipe-files recipe)))))))
+
+(ert-deftest elpaish-test-expand-file-pattern-includes-runtime-assets ()
+  "Verify `assets/dist/**' collects nested runtime modules and license files."
+  (let* ((tmp (make-temp-file "elpaish-assets-" t))
+         (dist (expand-file-name "assets/dist" tmp))
+         (rt (expand-file-name "runtime" dist)))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory tmp)))
+          (make-directory rt t)
+          (dolist (rel '("assets/dist/dom.mjs"
+                         "assets/dist/dom.mjs.map"
+                         "assets/dist/runtime/prelude.mjs"
+                         "assets/dist/runtime/prelude.mjs.map"
+                         "assets/dist/runtime/COPYING.RUNTIME"))
+            (with-temp-file (expand-file-name rel tmp)
+              (insert "ok\n")))
+          (let ((matched (sort (elpaish--expand-file-pattern tmp "assets/dist/**")
+                               #'string<)))
+            (should (equal matched
+                           '("assets/dist/dom.mjs"
+                             "assets/dist/dom.mjs.map"
+                             "assets/dist/runtime/COPYING.RUNTIME"
+                             "assets/dist/runtime/prelude.mjs"
+                             "assets/dist/runtime/prelude.mjs.map")))))
+      (delete-directory tmp t))))
 
 (provide 'test-elpaish)
 ;;; test-elpaish.el ends here

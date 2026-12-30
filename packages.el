@@ -311,11 +311,8 @@
  (elpaish-recipe-path "webx.el" "https://github.com/tychoish/webx.el.git")
  :branch "main"
  :test-dir "test"
- :files '("*.el" "scripts/bundle-dist.mjs" "package.json" "bun.lock"
-          "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :build-requires '("bun")
- :build-command '(("bun" "install" "--frozen-lockfile")
-                  ("bun" "run" "build:eli"))
+ :files '("*.el" "assets/dist/**")
+ :build-command #'elpaish-build-webx-frontend
  :requires '(web-server modus-themes annotated-completing-read logx)
  :summary "Lisp-first web application framework for Emacs"
  :url "https://github.com/tychoish/webx.el"
@@ -338,8 +335,7 @@
  (elpaish-recipe-path "denote-web" "https://github.com/tychoish/denote-web.git")
  :branch "main"
  :test-dir "test"
- :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :build-requires '("bun")
+ :files '("*.el" "assets/dist/**")
  :build-depends '(webx)
  :build-command #'elpaish-build-webx-frontend
  :requires '(denote denote-sequence webx commonmark-gfm logx)
@@ -352,8 +348,7 @@
  (elpaish-recipe-path "orgx-web" "https://github.com/tychoish/orgx-web.git")
  :branch "main"
  :test-dir "test"
- :files '("*.el" "assets/dist/*.mjs" "assets/dist/*.mjs.map")
- :build-requires '("bun")
+ :files '("*.el" "assets/dist/**")
  :build-depends '(webx)
  :build-command #'elpaish-build-webx-frontend
  :requires '(orgx webx logx)
