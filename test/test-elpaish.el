@@ -2973,7 +2973,9 @@ FORM-VALUE is the build form, FALLBACK the policy and CHOICE the key pressed."
        (should-not (member "assets/dist/*.mjs" (elpaish-recipe-files recipe)))
        (should-not (member "package.json" (elpaish-recipe-files recipe)))
        (should-not (member "bun.lock" (elpaish-recipe-files recipe)))
-       (should-not (member "scripts/bundle-dist.mjs" (elpaish-recipe-files recipe)))))))
+       (should-not (member "scripts/bundle-dist.mjs" (elpaish-recipe-files recipe)))))
+   (let ((webx-recipe (map-elt elpaish-registry "webx")))
+     (should (member "testing/**" (elpaish-recipe-files webx-recipe))))))
 
 (ert-deftest elpaish-test-expand-file-pattern-includes-runtime-assets ()
   "Verify `assets/dist/**' collects nested runtime modules and license files."

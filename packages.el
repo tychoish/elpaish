@@ -311,7 +311,7 @@
  (elpaish-recipe-path "webx.el" "https://github.com/tychoish/webx.el.git")
  :branch "main"
  :test-dir "test"
- :files '("*.el" "assets/dist/**")
+ :files '("*.el" "assets/dist/**" "testing/**")
  :build-command #'elpaish-build-webx-frontend
  :requires '(web-server modus-themes annotated-completing-read logx)
  :summary "Lisp-first web application framework for Emacs"
