@@ -499,6 +499,16 @@
  :keywords '("mail" "convenience" "tools"))
 
 (elpaish-register-package
+ 'cdp
+ (elpaish-recipe-path "cdp.el" "https://github.com/tychoish/cdp.el.git")
+ :branch "main"
+ :test-dir "test"
+ :requires '(websocket)
+ :summary "Pure Emacs Lisp Chrome DevTools Protocol client"
+ :url "https://github.com/tychoish/cdp.el"
+ :keywords '("tools" "comm" "testing"))
+
+(elpaish-register-package
  'stax
  (elpaish-recipe-path "stax.el" "https://github.com/tychoish/stax.el.git")
  :branch "main"
