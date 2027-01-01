@@ -519,6 +519,15 @@
  :keywords '("tools" "convenience"))
 
 (elpaish-register-package
+ 'revbufs
+ (elpaish-recipe-path "https://github.com/tychoish/revbufs.git")
+ :branch "main"
+ :test-dir "test"
+ :summary "Reverts all out-of-date buffers safely"
+ :url "https://github.com/tychoish/revbufs"
+ :keywords '("convenience" "buffers"))
+
+(elpaish-register-package
  'systemctl
  (elpaish-recipe-path "https://github.com/Stebalien/systemctl.el.git")
  :mirror t
